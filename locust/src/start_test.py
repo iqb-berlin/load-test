@@ -1,7 +1,7 @@
 import json
 from tenacity import retry, wait_chain, wait_fixed
 from jsonschema import validate
-from locust import FastHttpUser, task, run_single_user
+from locust import FastHttpUser, task, run_single_user, constant, between
 import login_util
 
 config = {}
@@ -67,6 +67,8 @@ class QuickstartUser(FastHttpUser):
     host = config['hostname']
     timeout = config['timeout']
     retries = config['retries']
+    wait_time = constant(10000)
+
     def __init__(self, *args, **kwargs):
         global global_id
         self.id = global_id
@@ -75,7 +77,7 @@ class QuickstartUser(FastHttpUser):
 
     @task
     def load_test(self):
-        print('global id ', self.id)
+        #print('global id ', self.id)
         token, groupToken = login_util.get_tokens(self, config)
         headers = {'AuthToken': token}
 

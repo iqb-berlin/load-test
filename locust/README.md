@@ -23,6 +23,7 @@ Configure test parameters in `config.json` (file name may differ; passed as comm
   starting with Testcenter v15.
 
 # Running Locust
+- We recommend starting locust within a python virtual environment (venv)
 - Install all dependencies with `pip install -r requirements.txt`
 - Run `locust -f <filename>`. The test will run in headless mode as default (can be configured in `locust.conf`)
 
@@ -34,5 +35,15 @@ Configure test parameters in `config.json` (file name may differ; passed as comm
 - When you want to declare a number of users that should be generated and run at once, set `users` and `spawn-rate` to the same number and run the test with the `--iteration <number>` or `-i <number>` flag with the same number as argument, e.g. `locust -f src/minimal -i 1000`
 
 ## Distribute the load generation
-- When testing a lot of users, you may want to run several Locust-workers. Those run on the same machine. Start and put them in the background with `locust --worker <number>`. If you want to use every available core of your machine use `locust --worker -1`
+- When testing a lot of users, you may want to run several Locust-workers. Those run on the same machine. Start and put them in the background with `locust --processes <number>`. If you want to use every available core of your machine use `locust --worker -1`
+
+# Troubleshooting
+
+## ulimit
+When running lots of users, the script may run into the OS-limit of open file descriptors.
+You may need to raise the allowed value before running the script. You can do that with `ulimit`. For example:
+```
+ulimit -n 10000
+```
+For larger values you may have to change the allowed value for your user in `/etc/security/limits.conf`
 

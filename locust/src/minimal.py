@@ -1,6 +1,6 @@
 import json
 from jsonschema import validate
-from locust import FastHttpUser, task, run_single_user
+from locust import FastHttpUser, task, run_single_user, constant
 import  login_util
 
 config = {}

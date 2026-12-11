@@ -12,7 +12,10 @@ config_schema = {
         "resource_dir": {"type": "string"},
         "retries": {"type": "number"},
         "timeout": {"type": "number"},
-        "file_service_mode": {"type": "boolean"}
+        "file_service_mode": {"type": "boolean"},
+        "navigation_unit_id": {"type": "string", "minLength": 1},
+        "navigation_unit_alias": {"type": "string", "minLength": 1},
+        "navigation_tls_ca": {"type": "string", "minLength": 1}
     }
 }
 
@@ -49,7 +52,9 @@ def get_test(self, headers, test_number):
           as response):
         if response.status_code >= 400:
             response.failure("Error of some kind")
+            return False
         else:
             response.success()
+            return True
 
 
