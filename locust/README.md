@@ -27,6 +27,16 @@ Configure test parameters in `config.json` (file name may differ; passed as comm
 - Install all dependencies with `pip install -r requirements.txt`
 - Run `locust -f <filename>`. The test will run in headless mode as default (can be configured in `locust.conf`)
 
+## Web UI with login
+Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.
+To protect it with a username and password, `src/web_auth.py` adds a login page:
+- Copy `locust-ui.conf_template` as `locust-ui.conf`, set `web-login-password` and restrict the file with `chmod 600 locust-ui.conf`. Git ignores this file.
+- Start the web UI with `locust --config locust-ui.conf`. The settings from `locust.conf` still apply unless `locust-ui.conf` overrides them.
+- To run another test script, override the locustfile and keep `src/web_auth.py`, e.g. `locust --config locust-ui.conf -f src/start_and_navigate.py,src/web_auth.py`
+- Locust refuses to start with `--web-login` if the username or password is missing or empty.
+- The UI uses plain HTTP, so the password is sent unencrypted. Only use it in a trusted network.
+- Every start of Locust ends all existing logins.
+
 # Testing Recipes
 ## Quick Testing
 - If you want to quickly test a new user/spawn-rate/iteration setup, use the CLI arguments `--users (-u)`, `spawn-rate (-r)` to override the settings in `locust.conf` 

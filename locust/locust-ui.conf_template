@@ -1,0 +1,7 @@
+# Web UI mode with login, applied on top of locust.conf.
+# Copy to locust-ui.conf, set a password and run: locust --config locust-ui.conf
+locustfile=src/start_test.py,src/web_auth.py
+headless=false
+web-login=true
+web-login-username=iqb
+web-login-password=
