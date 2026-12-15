@@ -20,7 +20,9 @@ Configure test parameters in `config.json`. The scripts read it from the directo
     - These contain all the files that the program needs to download, each file on a new line. These files must exist in the workspace.
     - resources.txt and units.txt may be empty to skip loading the type of resource.
 - `timeout` is the time in seconds after which a request counts as failed.
-- `retries` is not used by the scripts yet.
+- `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
+  As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
+  A user whose login, test start or test loading fails stops.
 - `file_service_mode` selects how resources are loaded. Keep it `true`: current Testcenter versions only serve resources through the file service.
 
 # Test Scripts
