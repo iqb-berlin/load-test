@@ -1,5 +1,6 @@
 # Preparation
-- Copy your own version of `config.json_template` and `locust.conf_template` as `config.json` and `locust.conf` and configure them to your liking
+- Copy your own version of `config.json_template` and `locust.conf_template` as `config.json` and `locust.conf` and configure them to your liking. Git ignores these files.
+- The templates are set up for a Testcenter on localhost with its sample data.
 - `config.json` handles arguments for the load scripts. `locust.conf` handle the locust framework settings
 
 ## Config and Resources

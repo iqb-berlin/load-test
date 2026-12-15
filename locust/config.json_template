@@ -5,8 +5,8 @@
   "increment_user_id": false,
   "booklet_name": "BOOKLET.SAMPLE-1",
   "workspace": "ws_1",
-  "resource_dir": "./resource/mini/",
+  "resource_dir": "./resource/test-no-pw/",
   "retries": 4,
-  "timeout": 30,
+  "timeout": 60,
   "file_service_mode": true
 }
