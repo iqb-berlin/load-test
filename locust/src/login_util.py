@@ -3,7 +3,7 @@ import json
 config_schema = {
     "type": "object",
     "properties": {
-        "hostname": {"type": "string"},
+        "hostname": {"type": "string", "pattern": "^https?://"},
         "username": {"type": "string"},
         "password": {"type": "string"},
         "increment_user_id": {"type": "boolean"},
@@ -16,7 +16,9 @@ config_schema = {
         "navigation_unit_id": {"type": "string", "minLength": 1},
         "navigation_unit_alias": {"type": "string", "minLength": 1},
         "navigation_tls_ca": {"type": "string", "minLength": 1}
-    }
+    },
+    "required": ["hostname", "username", "password", "increment_user_id", "booklet_name", "workspace",
+                 "resource_dir", "retries", "timeout", "file_service_mode"]
 }
 
 def get_tokens(self, config) -> tuple[str, str]:
