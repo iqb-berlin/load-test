@@ -30,8 +30,7 @@ class StartAndNavigateUser(unit_navigation.NavigationUser):
         token, group_token = login_util.get_tokens(self, config)
         self.headers = {'AuthToken': token}
         self.test_number = login_util.put_test(self, self.headers, config)
-        if not self.test_number or not login_util.get_test(self, self.headers, self.test_number):
-            raise StopUser()
+        login_util.get_test(self, self.headers, self.test_number, config)
 
         start_test.get_units(self, self.headers, self.test_number)
         start_test.get_resources(self, group_token, self.headers, self.test_number)

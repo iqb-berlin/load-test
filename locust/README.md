@@ -1,9 +1,10 @@
 # Preparation
-- Copy your own version of `config.json_template` and `locust.conf_template` as `config.json` and `locust.conf` and configure them to your liking
-- `config.json` handles arguments for the load scripts. `locust.conf` handle the locust framework settings
+- Copy your own version of `config.json_template` and `locust.conf_template` as `config.json` and `locust.conf` and configure them to your liking. Git ignores these files.
+- The templates are set up for a Testcenter on localhost with its sample data.
+- `config.json` handles arguments for the load scripts. `locust.conf` handles the Locust framework settings.
 
 ## Config and Resources
-Configure test parameters in `config.json` (file name may differ; passed as command line argument)
+Configure test parameters in `config.json`. The scripts read it from the directory `locust` is started in.
 - `hostname` is the hostname of the Testcenter. Specify with 'http://' or 'https://', even for localhost.
 - `username` and `password` are the credentials for the Testcenter.
 - `increment_user_id` makes the username differ for each simulated user. An incremented number is appended to the username.
@@ -18,24 +19,48 @@ Configure test parameters in `config.json` (file name may differ; passed as comm
     - resources.txt and units.txt
     - These contain all the files that the program needs to download, each file on a new line. These files must exist in the workspace.
     - resources.txt and units.txt may be empty to skip loading the type of resource.
-- `retries` and `timeout` are the number of retries and the timeout in seconds for each request before deemed a failure. The standard timeout is 5 minutes as in most modern browsers
-- `file_service_mode` adjusts the resource URL, depending on weather the file service is active. Default to `true`
-  starting with Testcenter v15.
+- `timeout` is the time in seconds after which a request counts as failed.
+- `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
+  As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
+  A user whose login, test start or test loading fails stops.
+- `file_service_mode` selects how resources are loaded. Keep it `true`: current Testcenter versions only serve resources through the file service.
+
+# Test Scripts
+- `src/minimal.py` only requests the Testcenter version, as a baseline.
+- `src/start_test.py` logs in, starts the booklet and loads all units and resources once per user, like a group of test takers starting at the same time.
+- `src/unit_navigation.py` logs in once per user and then keeps changing unit and test states and saving responses, like test takers working on a booklet.
+- `src/start_and_navigate.py` combines both: it starts the booklet like `start_test.py` and then navigates like `unit_navigation.py`.
 
 # Running Locust
-- We recommend starting locust within a python virtual environment (venv)
-- Install all dependencies with `pip install -r requirements.txt`
-- Run `locust -f <filename>`. The test will run in headless mode as default (can be configured in `locust.conf`)
+- Create a Python virtual environment and install the dependencies. On Debian this needs the package `python3-venv`.
+  ```
+  cd locust
+  python3 -m venv venv
+  source venv/bin/activate
+  pip install -r requirements.txt
+  ```
+- Run `locust` in the `locust` directory. It starts the script set as `locustfile` in `locust.conf` in headless mode.
+- To run another script, add `-f`, e.g. `locust -f src/unit_navigation.py`
+
+## Web UI with login
+Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.
+To protect it with a username and password, `src/web_auth.py` adds a login page:
+- Copy `locust-ui.conf_template` as `locust-ui.conf`, set `web-login-password` and restrict the file with `chmod 600 locust-ui.conf`. Git ignores this file.
+- Start the web UI with `locust --config locust-ui.conf`. The settings from `locust.conf` still apply unless `locust-ui.conf` overrides them.
+- To run another test script, override the locustfile and keep `src/web_auth.py`, e.g. `locust --config locust-ui.conf -f src/start_and_navigate.py,src/web_auth.py`
+- Locust refuses to start with `--web-login` if the username or password is missing or empty.
+- The UI uses plain HTTP, so the password is sent unencrypted. Only use it in a trusted network.
+- Every start of Locust ends all existing logins.
 
 # Testing Recipes
 ## Quick Testing
 - If you want to quickly test a new user/spawn-rate/iteration setup, use the CLI arguments `--users (-u)`, `spawn-rate (-r)` to override the settings in `locust.conf` 
 
 ## Spike Testing
-- When you want to declare a number of users that should be generated and run at once, set `users` and `spawn-rate` to the same number and run the test with the `--iteration <number>` or `-i <number>` flag with the same number as argument, e.g. `locust -f src/minimal -i 1000`
+- When you want to declare a number of users that should be generated and run at once, set `users` and `spawn-rate` to the same number and run the test with the `--iterations <number>` or `-i <number>` flag with the same number as argument, e.g. `locust -f src/minimal.py -i 1000`
 
 ## Distribute the load generation
-- When testing a lot of users, you may want to run several Locust-workers. Those run on the same machine. Start and put them in the background with `locust --processes <number>`. If you want to use every available core of your machine use `locust --worker -1`
+- When testing a lot of users, one process may not be able to generate the load. `locust --processes <number>` starts that many worker processes on the same machine. `locust --processes -1` starts one per CPU core.
 
 # Troubleshooting
 

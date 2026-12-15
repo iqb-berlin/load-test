@@ -1,5 +1,2 @@
-jsonschema
-locust
-locust-plugins
-pyyaml
-tenacity
+jsonschema==4.26.0
+locust==2.48.0

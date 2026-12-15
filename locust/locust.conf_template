@@ -1,8 +1,8 @@
 locustfile=src/start_test.py
 
-users=1000
-spawn-rate=1000
-run-time=60s
+users=100
+spawn-rate=100
+run-time=5m
 headless=true
 
 #logfile=locust.log

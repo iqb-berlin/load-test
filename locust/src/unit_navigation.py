@@ -1,6 +1,5 @@
 import json
 import time
-from tenacity import retry, wait_chain, wait_fixed
 from jsonschema import validate
 from locust import HttpUser, task, run_single_user, between
 from locust.exception import StopUser
@@ -9,7 +8,6 @@ import login_util
 # Module Definitions
 config = {}
 global_id = 1
-wait_retries_frontend=[wait_fixed(0.05), wait_fixed(0.5), wait_fixed(1), wait_fixed(2)]
 
 def load_config_file():
     global config # Declare config as global to modify it in this scope, for reading not necessary
@@ -18,17 +16,12 @@ def load_config_file():
         config = json.load(file)
         validate(config, login_util.config_schema)
 
-@retry(wait=wait_chain(*wait_retries_frontend))
-def get_test(i):
-    login_util.get_test(i, i.headers, i.test_number)
-
 # Module initialisation
 load_config_file()  # call this function on module level for class to attribute "host" to access it at class definition time
 
 class NavigationUser(HttpUser):
     host = config['hostname']
     timeout = config['timeout']
-    retries = config['retries']
     wait_time = between(0.5,3)
     unit_id = 'UNIT.SAMPLE'
     unit_alias = 'an_alias'
@@ -47,7 +40,7 @@ class NavigationUser(HttpUser):
 
         self.test_number = login_util.put_test(self, self.headers, config)
 
-        get_test(self)
+        login_util.get_test(self, self.headers, self.test_number, config)
         self.initialize_navigation()
 
     def initialize_navigation(self):
@@ -55,7 +48,6 @@ class NavigationUser(HttpUser):
             raise StopUser()
 
     @task(1)
-    @retry(wait=wait_chain(*wait_retries_frontend))
     def move_unit(self):
         newUnitState = {
             'newState': [
@@ -166,17 +158,16 @@ class NavigationUser(HttpUser):
             },
         ]
 
-        unit_state = self.client.patch(
-            f"/api/test/{self.test_number}/unit/{self.unit_alias}/state",
-            headers=self.headers, json=newUnitState, name='moveToUnit', timeout=self.timeout
+        unit_state = login_util.send_request(
+            self, 'PATCH', f"/api/test/{self.test_number}/unit/{self.unit_alias}/state", 'moveToUnit',
+            config['retries'], headers=self.headers, json=newUnitState
         )
 
-        self.client.patch(f"/api/test/{self.test_number}/state", headers=self.headers,
-                               data=json.dumps(newTestState), name='moveToTest', timeout=self.timeout)
-        return 200 <= unit_state.status_code < 300
+        login_util.send_request(self, 'PATCH', f"/api/test/{self.test_number}/state", 'moveToTest',
+                                config['retries'], headers=self.headers, data=json.dumps(newTestState))
+        return unit_state is not None
 
     @task(3)
-    @retry(wait=wait_chain(*wait_retries_frontend))
     def put_response(self):
         newResponse = {
             'dataParts': {
@@ -187,8 +178,8 @@ class NavigationUser(HttpUser):
             'timeStamp': time.time_ns() // 1_000_000
         }
 
-        self.client.put(f"/api/test/{self.test_number}/unit/{self.unit_alias}/response", headers=self.headers,
-                             json=newResponse, name='putResponse', timeout=self.timeout)
+        login_util.send_request(self, 'PUT', f"/api/test/{self.test_number}/unit/{self.unit_alias}/response",
+                                'putResponse', config['retries'], headers=self.headers, json=newResponse)
 
 
 if __name__ == "__main__":
