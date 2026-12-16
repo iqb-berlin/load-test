@@ -92,14 +92,25 @@ def setup_dispatcher(environment, schedule_path: Path) -> None:
     environment._slice_requested = False
 
     if isinstance(runner, LocalRunner):
-        rows = load_schedule(schedule_path)
-        environment.user_queue.extend(rows)
-        environment.slice_ready.set()
-        logger.info("LocalRunner loaded %d scheduled accounts", len(rows))
+        def reload_local(environment, **_kwargs):
+            rows = load_schedule(schedule_path)
+            environment.user_queue.clear()
+            environment.user_queue.extend(rows)
+            environment.slice_ready.set()
+            logger.info("LocalRunner loaded %d scheduled accounts", len(rows))
+
+        reload_local(environment)
+        environment.events.test_start.add_listener(reload_local)
 
     elif isinstance(runner, MasterRunner):
         master_queue = deque(load_schedule(schedule_path))
-        logger.info("MasterRunner loaded %d scheduled accounts", len(master_queue))
+
+        def reload_master(environment, **_kwargs):
+            master_queue.clear()
+            master_queue.extend(load_schedule(schedule_path))
+            logger.info("MasterRunner loaded %d scheduled accounts", len(master_queue))
+
+        environment.events.test_start.add_listener(reload_master)
 
         def on_request_slice(environment, msg, **_kwargs):
             count = int(msg.data["count"])
@@ -110,6 +121,13 @@ def setup_dispatcher(environment, schedule_path: Path) -> None:
         runner.register_message("request_slice", on_request_slice)
 
     elif isinstance(runner, WorkerRunner):
+        def reset_worker(environment, **_kwargs):
+            environment.user_queue.clear()
+            environment.slice_ready.clear()
+            environment._slice_requested = False
+
+        environment.events.test_start.add_listener(reset_worker)
+
         def on_assign_slice(environment, msg, **_kwargs):
             rows = msg.data["rows"]
             environment.user_queue.extend(rows)
