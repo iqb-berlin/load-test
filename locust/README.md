@@ -103,7 +103,21 @@ START_EPOCH=$(($(date +%s) + 10))
 
 Each worker writes per-pupil results (`actual_login_s`, `ready_s`, `finish_s`, `retries`, `last_answer_hash`, etc.) to `results/smoke_manual/pupils_<pid>.csv`.
 
-### C. Unit Tests (`pytest`)
+### C. Telemetry Monitors (`scripts/monitor_outbound.py` & `scripts/monitor_target.sh`)
+
+Run on the load machine during a test (stops cleanly on `Ctrl-C` / `SIGTERM`):
+```bash
+cd locust
+./.venv/bin/python scripts/monitor_outbound.py --out results/smoke_manual/outbound_metrics.csv --interval 5
+```
+
+Run on the target Testcenter host (or via SSH) during a test:
+```bash
+./scripts/monitor_target.sh /tmp/tc_mon /opt/testcenter 5 iqb_tba_db_user iqb_tba_testcenter
+```
+Writes `target_host.csv`, `target_docker.csv`, and `target_health_{pre,post}.csv`.
+
+### D. Unit Tests (`pytest`)
 
 Run the harness unit tests (no live Testcenter required):
 ```bash
