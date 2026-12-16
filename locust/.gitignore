@@ -1,4 +1,9 @@
 __pycache__/
+.venv/
+venv/
 config.json
+config/target.env
 locust.conf
 locust-ui.conf
+results/
+output/
