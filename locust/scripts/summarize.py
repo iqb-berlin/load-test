@@ -199,7 +199,7 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
 
     summary = {
         "run_id": manifest.get("run_id", run_dir.name),
-        "scope": "V1 HTTP-only (no WebSockets / no teachers)",
+        "scope": "V1 HTTP/HTTPS only (no WebSockets / no teachers)",
         "verdict": verdict,
         "invalid_reasons": invalid_reasons,
         "fail_reasons": fail_reasons,

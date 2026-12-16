@@ -1,5 +1,7 @@
 # IQB Testcenter Load Tests (`locust/`)
 
+> For step-by-step two-machine setup, OS tuning, `iperf3` checks, manual DB resets, and reading results, see [RUNBOOK.md](RUNBOOK.md).
+
 ## 1. Setup
 
 Create a Python 3.10+ virtual environment and install dependencies:
