@@ -1,7 +1,7 @@
 # Web UI mode with login.
 # Copy to locust-ui.conf, set a password and run:
 #   ./.venv/bin/locust --config locust-ui.conf --scenario smoke --target-env config/target.env --schedule data/schedule_smoke.csv
-locustfile=src/locustfile.py,src/web_auth.py
+locustfile=src/exam_mode_entry.py,src/web_auth.py
 headless=false
 web-login=true
 web-login-username=iqb

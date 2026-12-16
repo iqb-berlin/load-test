@@ -199,10 +199,10 @@ if [[ "$PROCESSES" -ne 1 ]]; then
 fi
 
 if [[ "$SCENARIO_MODE" == "probe" ]]; then
-  "$LOCUST" -f "$LOCUST_DIR/src/probe.py" "${LOCUST_ARGS[@]}" || true
+  "$LOCUST" -f "$LOCUST_DIR/src/probe_mode_entry.py" "${LOCUST_ARGS[@]}" || true
 else
   START_EPOCH=$(( $(date +%s) + 15 ))
-  "$LOCUST" -f "$LOCUST_DIR/src/locustfile.py" \
+  "$LOCUST" -f "$LOCUST_DIR/src/exam_mode_entry.py" \
     --schedule "$SCHEDULE_CSV" \
     --start-epoch "$START_EPOCH" \
     --run-dir "$RUN_DIR" \

@@ -20,6 +20,10 @@ def on_probe_init(environment, **_kwargs):
     opts = environment.parsed_options
     try:
         scenario = config_loader.load_scenario(opts.scenario or "probe")
+        if scenario["mode"] != "probe":
+            raise config_loader.ConfigError(
+                f"Scenario '{scenario['name']}' has mode='{scenario['mode']}'; use exam_mode_entry.py instead."
+            )
         target = config_loader.load_env(opts.target_env)
     except config_loader.ConfigError as exc:
         logger.error("Config error: %s", exc)

@@ -64,7 +64,7 @@ def test_four_workers_31_accounts_executes_every_account_exactly_once(tmp_path):
     subprocess.run(
         [
             str(locust_bin),
-            "-f", str(SRC_DIR / "locustfile.py"),
+            "-f", str(SRC_DIR / "exam_mode_entry.py"),
             "--scenario", str(scenario_file),
             "--target-env", str(target_env),
             "--schedule", str(schedule_csv),

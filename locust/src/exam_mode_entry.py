@@ -27,6 +27,10 @@ def on_locust_init(environment, **_kwargs):
     opts = environment.parsed_options
     try:
         scenario = config_loader.load_scenario(opts.scenario)
+        if scenario["mode"] != "exam":
+            raise config_loader.ConfigError(
+                f"Scenario '{scenario['name']}' has mode='{scenario['mode']}'; use probe_mode_entry.py instead."
+            )
         target = config_loader.load_env(opts.target_env)
     except config_loader.ConfigError as exc:
         logger.error("Config error: %s", exc)

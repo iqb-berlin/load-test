@@ -82,18 +82,18 @@ Results are saved to `locust/results/<timestamp>_<scenario>_<label>/`.
 
 ### Manual / Individual Commands
 
-#### A. Reachability & Health Probe (`src/probe.py`)
+#### A. Reachability & Health Probe (`src/probe_mode_entry.py`)
 
 Hits `GET /health` (nginx/network) and `GET /api/version` (PHP + Postgres connect) at the rate defined in `scenarios/probe.json`:
 ```bash
 cd locust
-./.venv/bin/locust -f src/probe.py \
+./.venv/bin/locust -f src/probe_mode_entry.py \
   --scenario probe \
   --target-env config/target.env \
   --headless -u 10 -r 10 -t 2m
 ```
 
-### B. Pupil Exam Test (`src/locustfile.py`)
+### B. Pupil Exam Test (`src/exam_mode_entry.py`)
 
 1. Generate the deterministic login timetable (`schedule.csv`) for your scenario:
 ```bash
@@ -107,7 +107,7 @@ cd locust
 2. Run Locust (single-process for small `smoke`, or `--processes 4` / `--processes -1` for multi-core):
 ```bash
 START_EPOCH=$(($(date +%s) + 10))
-./.venv/bin/locust -f src/locustfile.py \
+./.venv/bin/locust -f src/exam_mode_entry.py \
   --scenario smoke \
   --target-env config/target.env \
   --schedule data/schedule_smoke.csv \
@@ -166,13 +166,13 @@ cd locust
 
 Without `--headless`, Locust serves a web UI on port 8089. To require a login:
 - Copy `locust-ui.conf_template` to `locust-ui.conf`, set `web-login-password`, and run `chmod 600 locust-ui.conf`.
-- Start with `locust --config locust-ui.conf -f src/locustfile.py,src/web_auth.py ...`.
+- Start with `locust --config locust-ui.conf -f src/exam_mode_entry.py,src/web_auth.py ...`.
 
 ---
 
 ## 5. Deprecated Legacy Scripts (`src/legacy/`)
 
-The original pre-V1 scripts (`start_test.py`, `unit_navigation.py`, `start_and_navigate.py`, `login_util.py`) are **deprecated** and moved to `src/legacy/`. They are kept temporarily for reference only—use `src/probe.py` and `src/locustfile.py` for all new runs.
+The original pre-V1 scripts (`start_test.py`, `unit_navigation.py`, `start_and_navigate.py`, `login_util.py`) are **deprecated** and moved to `src/legacy/`. They are kept temporarily for reference only—use `src/probe_mode_entry.py` and `src/exam_mode_entry.py` for all new runs.
 
 ---
 
