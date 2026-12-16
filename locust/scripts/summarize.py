@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Summarize a V1 load test run folder into summary.json and summary.md (V1.9).
+
+Exit codes:
+  0 = PASS
+  1 = FAIL (Testcenter failed one or more pass criteria)
+  2 = INVALID (load generator or cloud VM steal invalidated the measurement)
+"""
+
+import argparse
+import csv
+import html
+import json
+import math
+from pathlib import Path
+
+from fpdf import FPDF
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, math.ceil((p / 100.0) * len(ordered)) - 1))
+    return round(ordered[idx], 3)
+
+
+def _read_csv(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    with path.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _to_float(val, default: float = 0.0) -> float:
+    try:
+        return float(str(val).strip().rstrip("%"))
+    except (ValueError, TypeError):
+        return default
+
+
+def parse_locust_stats(path: Path) -> dict[str, dict]:
+    stats = {}
+    for row in _read_csv(path):
+        name = row.get("Name", "")
+        if not name:
+            continue
+        stats[name] = {
+            "requests": int(_to_float(row.get("Request Count"))),
+            "failures": int(_to_float(row.get("Failure Count"))),
+            "rps": round(_to_float(row.get("Requests/s")), 2),
+            "p50_ms": round(_to_float(row.get("50%")), 1),
+            "p95_ms": round(_to_float(row.get("95%")), 1),
+            "p99_ms": round(_to_float(row.get("99%")), 1),
+            "max_ms": round(_to_float(row.get("Max Response Time")), 1),
+        }
+    return stats
+
+
+def parse_pupils(path: Path) -> dict:
+    rows = _read_csv(path)
+    if not rows:
+        return {}
+    fatal = sum(1 for r in rows if r.get("status") != "OK")
+    retries = sum(int(_to_float(r.get("retries"))) for r in rows)
+    lags = []
+    ready_times = []
+    ready_epochs = []
+    finish_epochs = []
+
+    for r in rows:
+        planned = _to_float(r.get("planned_login_s"), -1.0)
+        actual = _to_float(r.get("actual_login_s"), -1.0)
+        ready = _to_float(r.get("ready_s"), -1.0)
+        finish = _to_float(r.get("finish_s"), -1.0)
+        if planned >= 0 and actual >= 0:
+            lags.append(max(0.0, actual - planned))
+        if planned >= 0 and ready >= 0:
+            ready_times.append(max(0.0, ready - planned))
+            ready_epochs.append(ready)
+        if finish >= 0 and r.get("status") == "OK":
+            finish_epochs.append(finish)
+
+    late_pct = round((sum(1 for x in lags if x > 2.0) / len(lags)) * 100.0, 2) if lags else 0.0
+    overlap_s = round(max(0.0, min(finish_epochs) - max(ready_epochs)), 1) if (ready_epochs and finish_epochs) else 0.0
+
+    return {
+        "total": len(rows),
+        "fatal_failures": fatal,
+        "total_retries": retries,
+        "login_lag_gt_2s_pct": late_pct,
+        "ready_p50_s": percentile(ready_times, 50),
+        "ready_p95_s": percentile(ready_times, 95),
+        "ready_p99_s": percentile(ready_times, 99),
+        "ready_max_s": round(max(ready_times), 3) if ready_times else 0.0,
+        "full_group_overlap_s": overlap_s,
+    }
+
+
+def parse_health_diff(pre_path: Path, post_path: Path) -> dict:
+    def _load(p: Path) -> dict[str, tuple[int, bool]]:
+        out = {}
+        if not p.is_file():
+            return out
+        for line in p.read_text(encoding="utf-8").splitlines():
+            parts = line.split(",")
+            if len(parts) >= 3:
+                out[parts[0]] = (int(_to_float(parts[1])), parts[2].strip().lower() == "true")
+        return out
+
+    pre = _load(pre_path)
+    post = _load(post_path)
+    restarts = 0
+    ooms = 0
+    for name, (post_r, post_oom) in post.items():
+        pre_r, _ = pre.get(name, (0, False))
+        if post_r > pre_r:
+            restarts += post_r - pre_r
+        if post_oom:
+            ooms += 1
+    return {"restarts": restarts, "oom_killed": ooms}
+
+
+def summarize_run(run_dir: Path) -> tuple[dict, int]:
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")) if (run_dir / "manifest.json").is_file() else {}
+    locust_stats = parse_locust_stats(run_dir / "locust_stats.csv")
+    pupils = parse_pupils(run_dir / "pupils.csv")
+    integrity = json.loads((run_dir / "integrity.json").read_text(encoding="utf-8")) if (run_dir / "integrity.json").is_file() else {}
+    outbound = _read_csv(run_dir / "outbound_metrics.csv")
+    target_host = _read_csv(run_dir / "target_host.csv")
+    target_docker = _read_csv(run_dir / "target_docker.csv")
+    health = parse_health_diff(run_dir / "target_health_pre.csv", run_dir / "target_health_post.csv")
+
+    load_peak_cpu = max((_to_float(r.get("cpu_pct")) for r in outbound), default=0.0)
+    target_peak_steal = max((_to_float(r.get("cpu_steal_pct")) for r in target_host), default=0.0)
+    target_cpu_samples = [
+        _to_float(r.get("cpu_user_pct")) + _to_float(r.get("cpu_sys_pct")) + _to_float(r.get("cpu_iowait_pct"))
+        for r in target_host
+    ]
+    target_avg_cpu = round(sum(target_cpu_samples) / len(target_cpu_samples), 1) if target_cpu_samples else 0.0
+    target_peak_ram_pct = max(
+        ((_to_float(r.get("mem_used_mb")) / max(1.0, _to_float(r.get("mem_total_mb"), 1.0))) * 100.0 for r in target_host),
+        default=0.0,
+    )
+    target_max_swap_mb = max((_to_float(r.get("swap_used_mb")) for r in target_host), default=0.0)
+    target_max_pg = int(max((_to_float(r.get("pg_total")) for r in target_host), default=0.0))
+
+    containers: dict[str, dict] = {}
+    for r in target_docker:
+        name = r.get("container", "")
+        if not name:
+            continue
+        cpu = _to_float(r.get("cpu_pct"))
+        mem = _to_float(r.get("mem_pct"))
+        pids = int(_to_float(r.get("pids")))
+        entry = containers.setdefault(name, {"peak_cpu_pct": 0.0, "peak_mem_pct": 0.0, "peak_pids": 0})
+        entry["peak_cpu_pct"] = max(entry["peak_cpu_pct"], round(cpu, 1))
+        entry["peak_mem_pct"] = max(entry["peak_mem_pct"], round(mem, 1))
+        entry["peak_pids"] = max(entry["peak_pids"], pids)
+
+    # Validity rules (load generator or cloud VM broke the measurement)
+    invalid_reasons = []
+    if load_peak_cpu > 75.0:
+        invalid_reasons.append(f"Load-machine peak CPU {load_peak_cpu:.1f}% > 75%")
+    if pupils.get("login_lag_gt_2s_pct", 0.0) > 1.0:
+        invalid_reasons.append(f"Locust login lag >2s on {pupils['login_lag_gt_2s_pct']}% of pupils (>1%)")
+    if target_peak_steal > 5.0:
+        invalid_reasons.append(f"Target VM peak CPU steal {target_peak_steal:.1f}% > 5%")
+
+    # Pass/Fail rules (Testcenter server capacity & correctness)
+    fail_reasons = []
+    if pupils.get("fatal_failures", 0) > 0:
+        fail_reasons.append(f"Fatal pupil failures: {pupils['fatal_failures']} (must be 0)")
+    if integrity:
+        lost = int(integrity.get("missing", 0)) + int(integrity.get("mismatched", 0))
+        if lost > 0 or not integrity.get("pass", True):
+            fail_reasons.append(f"Postgres answer integrity failed (missing={integrity.get('missing', 0)}, mismatched={integrity.get('mismatched', 0)})")
+    if health["restarts"] > 0 or health["oom_killed"] > 0:
+        fail_reasons.append(f"Container instability: restarts={health['restarts']}, oom_killed={health['oom_killed']}")
+    if pupils.get("ready_p95_s", 0.0) > 30.0:
+        fail_reasons.append(f"Time-to-Ready p95 {pupils['ready_p95_s']}s > 30s")
+
+    login_stats = locust_stats.get("PUT /api/session/login", {})
+    if login_stats.get("p95_ms", 0.0) > 2000.0:
+        fail_reasons.append(f"Login p95 {login_stats['p95_ms']}ms > 2000ms")
+
+    save_stats = locust_stats.get("PUT /api/test/:id/unit/:alias/response", {})
+    if save_stats.get("p95_ms", 0.0) > 1000.0:
+        fail_reasons.append(f"Answer save p95 {save_stats['p95_ms']}ms > 1000ms")
+    if save_stats.get("p99_ms", 0.0) > 3000.0:
+        fail_reasons.append(f"Answer save p99 {save_stats['p99_ms']}ms > 3000ms")
+
+    if invalid_reasons:
+        verdict, exit_code = "INVALID", 2
+    elif fail_reasons:
+        verdict, exit_code = "FAIL", 1
+    else:
+        verdict, exit_code = "PASS", 0
+
+    summary = {
+        "run_id": manifest.get("run_id", run_dir.name),
+        "scope": "V1 HTTP-only (no WebSockets / no teachers)",
+        "verdict": verdict,
+        "invalid_reasons": invalid_reasons,
+        "fail_reasons": fail_reasons,
+        "pupils": pupils,
+        "integrity": integrity,
+        "locust_stats": locust_stats,
+        "load_machine": {"peak_cpu_pct": round(load_peak_cpu, 1)},
+        "target_host": {
+            "avg_cpu_pct": target_avg_cpu,
+            "peak_steal_pct": round(target_peak_steal, 1),
+            "peak_ram_pct": round(target_peak_ram_pct, 1),
+            "max_swap_mb": round(target_max_swap_mb, 1),
+            "max_pg_connections": target_max_pg,
+        },
+        "target_health": health,
+        "containers": containers,
+    }
+    return summary, exit_code
+
+
+def render_markdown(s: dict) -> str:
+    lines = [
+        f"# Load Test Summary: `{s['run_id']}`",
+        "",
+        f"- **Verdict:** **{s['verdict']}**",
+        f"- **Scope:** {s['scope']}",
+        "",
+    ]
+    if s["invalid_reasons"]:
+        lines.append("## Invalidity Reasons")
+        lines.extend(f"- {r}" for r in s["invalid_reasons"])
+        lines.append("")
+    if s["fail_reasons"]:
+        lines.append("## Failure Reasons")
+        lines.extend(f"- {r}" for r in s["fail_reasons"])
+        lines.append("")
+
+    if s["pupils"]:
+        p = s["pupils"]
+        lines.extend([
+            "## Pupil Experience",
+            f"- Total pupils: `{p['total']}` | Fatal failures: `{p['fatal_failures']}` | Retries: `{p['total_retries']}`",
+            f"- Time to Booklet Ready: p50 `{p['ready_p50_s']}s` / p95 `{p['ready_p95_s']}s` / p99 `{p['ready_p99_s']}s` / max `{p['ready_max_s']}s`",
+            f"- Full-group overlap: `{p['full_group_overlap_s']}s` | Login lag >2s: `{p['login_lag_gt_2s_pct']}%`",
+            "",
+        ])
+
+    if s["integrity"]:
+        ig = s["integrity"]
+        lines.extend([
+            "## Postgres Answer Integrity",
+            f"- Checked: `{ig.get('checked', 0)}` | Matched: `{ig.get('matched', 0)}` | Missing: `{ig.get('missing', 0)}` | Mismatched: `{ig.get('mismatched', 0)}`",
+            "",
+        ])
+
+    lines.extend([
+        "## Host & Validity Telemetry",
+        f"- Load machine peak CPU: `{s['load_machine']['peak_cpu_pct']}%`",
+        f"- Target host avg CPU: `{s['target_host']['avg_cpu_pct']}%` | Peak steal: `{s['target_host']['peak_steal_pct']}%` | Peak RAM: `{s['target_host']['peak_ram_pct']}%` | Max swap: `{s['target_host']['max_swap_mb']} MB` | Max PG conns: `{s['target_host']['max_pg_connections']}`",
+        f"- Container restarts: `{s['target_health']['restarts']}` | OOMKills: `{s['target_health']['oom_killed']}`",
+        "",
+    ])
+
+    if s["containers"]:
+        lines.extend(["## Peak Container Usage", "| Container | Peak CPU% | Peak Mem% | Peak PIDs |", "| --- | ---: | ---: | ---: |"])
+        for name, c in sorted(s["containers"].items()):
+            lines.append(f"| `{name}` | {c['peak_cpu_pct']}% | {c['peak_mem_pct']}% | {c['peak_pids']} |")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def render_html(s: dict) -> str:
+    verdict = s["verdict"]
+    badge_bg = {"PASS": "#16a34a", "FAIL": "#dc2626", "INVALID": "#d97706"}.get(verdict, "#475569")
+    verdict_note = {
+        "PASS": "All speed, stability, and answer-saving checks passed.",
+        "FAIL": "The Testcenter server did not meet one or more quality thresholds.",
+        "INVALID": "The test setup (load generator or cloud VM steal) distorted this run — discard and re-run.",
+    }.get(verdict, "")
+
+    reasons_html = ""
+    all_reasons = s["invalid_reasons"] + s["fail_reasons"]
+    if all_reasons:
+        items = "".join(f"<li>{html.escape(r)}</li>" for r in all_reasons)
+        reasons_html = f'<div class="box alert"><h3>Issues Detected</h3><ul>{items}</ul></div>'
+
+    p = s.get("pupils") or {}
+    ig = s.get("integrity") or {}
+    th = s["target_host"]
+    hl = s["target_health"]
+
+    container_rows = ""
+    for name, c in sorted(s["containers"].items()):
+        container_rows += (
+            f"<tr><td><code>{html.escape(name)}</code></td>"
+            f"<td class='num'>{c['peak_cpu_pct']}%</td>"
+            f"<td class='num'>{c['peak_mem_pct']}%</td>"
+            f"<td class='num'>{c['peak_pids']}</td></tr>"
+        )
+    container_section = (
+        f"<h2>Server Services (Peak Usage)</h2>"
+        f"<table><thead><tr><th>Service</th><th class='num'>Peak CPU</th><th class='num'>Peak RAM</th><th class='num'>Peak Processes</th></tr></thead>"
+        f"<tbody>{container_rows}</tbody></table>"
+        if container_rows else ""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Load Test Report — {html.escape(s['run_id'])}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; max-width: 860px; margin: 32px auto; padding: 0 20px; line-height: 1.5; }}
+  .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 16px; margin-bottom: 20px; }}
+  .badge {{ background: {badge_bg}; color: #fff; font-weight: 700; font-size: 18px; padding: 8px 18px; border-radius: 8px; }}
+  .muted {{ color: #64748b; font-size: 13px; margin: 4px 0 0; }}
+  .grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 18px 0; }}
+  .card {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; }}
+  .card .label {{ font-size: 12px; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }}
+  .card .val {{ font-size: 22px; font-weight: 700; margin-top: 4px; }}
+  .box {{ border-radius: 8px; padding: 14px 18px; margin: 16px 0; }}
+  .alert {{ background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }}
+  table {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }}
+  th, td {{ text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }}
+  th {{ background: #f1f5f9; }}
+  .num {{ text-align: right; }}
+  h2 {{ margin-top: 26px; font-size: 17px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }}
+  @media print {{ body {{ margin: 0; max-width: none; }} .card {{ break-inside: avoid; }} }}
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 style="margin:0;font-size:22px;">IQB Testcenter Load Test Report</h1>
+      <p class="muted">Run: <code>{html.escape(s['run_id'])}</code> &middot; {html.escape(s['scope'])}</p>
+    </div>
+    <div class="badge">{html.escape(verdict)}</div>
+  </div>
+  <p>{html.escape(verdict_note)}</p>
+  {reasons_html}
+
+  <h2>Key Results</h2>
+  <div class="grid">
+    <div class="card"><div class="label">Simulated Pupils</div><div class="val">{p.get('total', 0)}</div><div class="muted">Failed: {p.get('fatal_failures', 0)} &middot; Retries: {p.get('total_retries', 0)}</div></div>
+    <div class="card"><div class="label">Time to Booklet Ready (95%)</div><div class="val">{p.get('ready_p95_s', 0)} s</div><div class="muted">Limit: &le; 30 s &middot; Max: {p.get('ready_max_s', 0)} s</div></div>
+    <div class="card"><div class="label">Answers Saved in DB</div><div class="val">{ig.get('matched', 0)} / {ig.get('checked', 0)}</div><div class="muted">Missing: {ig.get('missing', 0)} &middot; Mismatched: {ig.get('mismatched', 0)}</div></div>
+    <div class="card"><div class="label">Server Avg CPU</div><div class="val">{th['avg_cpu_pct']}%</div><div class="muted">VM Steal: {th['peak_steal_pct']}% (limit &le; 5%)</div></div>
+    <div class="card"><div class="label">Server Peak RAM</div><div class="val">{th['peak_ram_pct']}%</div><div class="muted">Swap: {th['max_swap_mb']} MB &middot; PG Conns: {th['max_pg_connections']}</div></div>
+    <div class="card"><div class="label">Load Machine Peak CPU</div><div class="val">{s['load_machine']['peak_cpu_pct']}%</div><div class="muted">Validity limit: &le; 75% &middot; Restarts: {hl['restarts']}</div></div>
+  </div>
+
+  {container_section}
+</body>
+</html>
+"""
+
+
+def render_pdf(s: dict, pdf_path: Path) -> None:
+    """Generate a clean 1-page executive summary.pdf using pure-Python fpdf2."""
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    verdict = s["verdict"]
+    colors = {"PASS": (22, 163, 74), "FAIL": (220, 38, 38), "INVALID": (217, 119, 6)}
+    r, g, b = colors.get(verdict, (71, 85, 105))
+
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(145, 10, "IQB Testcenter Load Test Report")
+    pdf.set_fill_color(r, g, b)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(45, 10, verdict, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_text_color(100, 116, 139)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(0, 6, f"Run: {s['run_id']}  |  {s['scope']}", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(4)
+
+    pdf.set_text_color(30, 41, 59)
+    reasons = s["invalid_reasons"] + s["fail_reasons"]
+    if reasons:
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(185, 28, 28)
+        pdf.cell(0, 7, "Issues Detected:", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 10)
+        for item in reasons:
+            pdf.cell(0, 6, f"  - {item}", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(30, 41, 59)
+        pdf.ln(3)
+
+    p = s.get("pupils") or {}
+    ig = s.get("integrity") or {}
+    th = s["target_host"]
+    hl = s["target_health"]
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, "Key Results", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 10)
+    summary_rows = [
+        ("Simulated Pupils", f"{p.get('total', 0)}  (Failed: {p.get('fatal_failures', 0)}, Retries: {p.get('total_retries', 0)})"),
+        ("Time to Booklet Ready (p95)", f"{p.get('ready_p95_s', 0)} s  (Limit <= 30 s, Max: {p.get('ready_max_s', 0)} s)"),
+        ("Full-Group Overlap", f"{p.get('full_group_overlap_s', 0)} s  (Login lag >2s: {p.get('login_lag_gt_2s_pct', 0)}%)"),
+        ("Postgres Answer Integrity", f"{ig.get('matched', 0)} / {ig.get('checked', 0)} matched  (Missing: {ig.get('missing', 0)}, Mismatched: {ig.get('mismatched', 0)})"),
+        ("Server Avg CPU / VM Steal", f"{th['avg_cpu_pct']}% avg CPU  |  {th['peak_steal_pct']}% peak steal (Limit <= 5%)"),
+        ("Server Peak RAM / Swap / PG", f"{th['peak_ram_pct']}% RAM  |  {th['max_swap_mb']} MB swap  |  {th['max_pg_connections']} max PG conns"),
+        ("Load Machine CPU / Restarts", f"{s['load_machine']['peak_cpu_pct']}% peak CPU (Limit <= 75%)  |  {hl['restarts']} restarts, {hl['oom_killed']} OOMs"),
+    ]
+    for label, val in summary_rows:
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(62, 7, label, border="B")
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 7, val, border="B", new_x="LMARGIN", new_y="NEXT")
+
+    if s["containers"]:
+        pdf.ln(5)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 8, "Server Services (Peak Usage)", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_fill_color(241, 245, 249)
+        pdf.cell(75, 7, "Service", border=1, fill=True)
+        pdf.cell(38, 7, "Peak CPU", border=1, align="R", fill=True)
+        pdf.cell(38, 7, "Peak RAM", border=1, align="R", fill=True)
+        pdf.cell(39, 7, "Peak PIDs", border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 10)
+        for name, c in sorted(s["containers"].items()):
+            pdf.cell(75, 6, name, border=1)
+            pdf.cell(38, 6, f"{c['peak_cpu_pct']}%", border=1, align="R")
+            pdf.cell(38, 6, f"{c['peak_mem_pct']}%", border=1, align="R")
+            pdf.cell(39, 6, str(c["peak_pids"]), border=1, align="R", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.output(str(pdf_path))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate summary.json, summary.md, summary.html, and summary.pdf.")
+    parser.add_argument("--run-dir", required=True, help="Path to a run folder under locust/results/")
+    args = parser.parse_args()
+
+    run_dir = Path(args.run_dir)
+    summary, exit_code = summarize_run(run_dir)
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    (run_dir / "summary.md").write_text(render_markdown(summary), encoding="utf-8")
+    (run_dir / "summary.html").write_text(render_html(summary), encoding="utf-8")
+    render_pdf(summary, run_dir / "summary.pdf")
+    print(f"Summary written to {run_dir} (md/json/html/pdf) — verdict: {summary['verdict']} (exit {exit_code})")
+    raise SystemExit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

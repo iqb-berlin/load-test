@@ -142,7 +142,15 @@ cd locust
 ```
 Add `--local` if Testcenter Docker Compose is running on the same host (no SSH).
 
-### E. Unit Tests (`pytest`)
+### E. Run Summary Report (`scripts/summarize.py`)
+
+Called automatically at the end of `run.sh`, or run manually on any result folder to generate `summary.md`, `summary.json`, `summary.html`, and `summary.pdf` (exit codes: `0 = PASS`, `1 = FAIL`, `2 = INVALID`):
+```bash
+cd locust
+./.venv/bin/python scripts/summarize.py --run-dir results/<run_folder>
+```
+
+### F. Unit Tests (`pytest`)
 
 Run the harness unit tests (no live Testcenter required):
 ```bash
