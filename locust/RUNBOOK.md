@@ -37,9 +37,16 @@ iperf3 -s -1
 # Step 2 — then run client on the load machine (-R measures target -> load download speed):
 iperf3 -c <TARGET_IP> -t 10 -R
 ```
-If port `5201` is blocked by a firewall, use this SSH fallback from the load machine (no firewall changes needed; gives a lower bound on download speed, multiply MB/s × 8 for Mbit/s):
+If port `5201` is blocked by a firewall, use either fallback from the load machine:
 ```bash
+# Option A (with SSH access — multiply MB/s x 8 for Mbit/s):
 ssh <TARGET_USER>@<TARGET_HOST> 'dd if=/dev/zero bs=1M count=20 status=none' | dd of=/dev/null bs=1M status=progress
+
+# Option B (no SSH needed — 8 parallel HTTPS downloads of Testcenter's public main JS bundle):
+JS="$(curl -sk https://<TARGET_HOST>/ | grep -oE 'main[^"]+\.js' | head -n 1)"
+SIZE="$(curl -skI "https://<TARGET_HOST>/$JS" | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); print $2}')"
+T0=$(date +%s%3N); for w in $(seq 1 8); do curl -sk $(yes "https://<TARGET_HOST>/$JS" | head -n 100) >/dev/null & done; wait; T1=$(date +%s%3N)
+awk -v b=$((SIZE * 800)) -v ms=$((T1 - T0)) 'BEGIN { mbs=(b/1048576)/(ms/1000); printf "%.1f MB/s (%.0f Mbit/s)\n", mbs, mbs*8 }'
 ```
 
 ---
