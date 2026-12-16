@@ -67,7 +67,20 @@ cd locust
 
 ## 3. Running V1 Load Tests
 
-### A. Reachability & Health Probe (`src/probe.py`)
+### One-Command Runner (`scripts/run.sh`)
+
+Runs preflight checks (safety allowlist, `ulimit`, clock offset, `/health` + `/api/version`), generates `schedule.csv`, starts outbound + target monitors, runs Locust headless, merges `pupils.csv`, and runs `check_integrity.py` + `summarize.py`:
+```bash
+cd locust
+./scripts/run.sh smoke v1-check                 # remote target via SSH
+./scripts/run.sh smoke local-check --local      # Testcenter running locally
+./scripts/run.sh probe baseline                 # 2-minute /health + /api/version probe
+```
+Results are saved to `locust/results/<timestamp>_<scenario>_<label>/`.
+
+### Manual / Individual Commands
+
+#### A. Reachability & Health Probe (`src/probe.py`)
 
 Hits `GET /health` (nginx/network) and `GET /api/version` (PHP + Postgres connect) at the rate defined in `scenarios/probe.json`:
 ```bash

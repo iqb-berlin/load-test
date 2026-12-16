@@ -29,3 +29,4 @@ def test_monitor_outbound_writes_csv_and_stops_cleanly_on_sigterm(tmp_path):
 
 def test_monitor_target_bash_syntax_is_valid():
     subprocess.run(["bash", "-n", str(SCRIPTS_DIR / "monitor_target.sh")], check=True)
+    subprocess.run(["bash", "-n", str(SCRIPTS_DIR / "run.sh")], check=True)

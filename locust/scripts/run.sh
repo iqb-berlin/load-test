@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# Single-command V1 load test orchestrator.
+# Usage: ./scripts/run.sh <scenario> [label] [--local] [--processes N] [--target-env PATH]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOCUST_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PYTHON="$LOCUST_DIR/.venv/bin/python"
+LOCUST="$LOCUST_DIR/.venv/bin/locust"
+
+SCENARIO="${1:?Usage: ./scripts/run.sh <scenario> [label] [--local] [--processes N]}"
+shift
+LABEL="run"
+if [[ $# -gt 0 && "$1" != --* ]]; then
+  LABEL="$1"
+  shift
+fi
+
+LOCAL_TARGET=0
+PROCESSES=1
+TARGET_ENV="$LOCUST_DIR/config/target.env"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --local) LOCAL_TARGET=1; shift ;;
+    --processes) PROCESSES="$2"; shift 2 ;;
+    --target-env) TARGET_ENV="$2"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ ! -x "$PYTHON" || ! -x "$LOCUST" ]]; then
+  echo "ERROR: locust/.venv not found. Run: cd locust && python3 -m venv .venv && pip install -r requirements.txt" >&2
+  exit 2
+fi
+
+if [[ ! -f "$TARGET_ENV" ]]; then
+  echo "ERROR: $TARGET_ENV not found. Copy config/target.env.template to config/target.env first." >&2
+  exit 2
+fi
+
+# 1. Validate target.env + scenario via config_loader and extract key fields.
+eval "$("$PYTHON" -c "
+import shlex, sys
+sys.path.insert(0, '$LOCUST_DIR/src')
+import config_loader
+s = config_loader.load_scenario('$SCENARIO')
+t = config_loader.load_env('$TARGET_ENV')
+mode = s['mode']
+users = s['users'] if mode == 'probe' else s['classes'] * s['pupils_per_class']
+run_time_s = s['duration_s'] if mode == 'probe' else int(s['arrival_window_s'] + s['exam_duration_s'] + 120)
+vals = {
+    'SCENARIO_NAME': s['name'],
+    'SCENARIO_MODE': mode,
+    'TOTAL_USERS': str(users),
+    'RUN_TIME_S': str(run_time_s),
+    'TARGET_URL': t['TARGET_URL'],
+    'TARGET_TLS_CA': t.get('TARGET_TLS_CA', ''),
+    'TARGET_WORKSPACE': t['TARGET_WORKSPACE'],
+    'TARGET_ACCOUNTS_CSV': t.get('TARGET_ACCOUNTS_CSV', ''),
+    'TARGET_SSH_HOST': t.get('TARGET_SSH_HOST', ''),
+    'TARGET_SSH_USER': t.get('TARGET_SSH_USER', ''),
+    'TARGET_COMPOSE_DIR': t.get('TARGET_COMPOSE_DIR', '/opt/testcenter'),
+    'TARGET_DB_NAME': t.get('TARGET_DB_NAME', 'iqb_tba_testcenter'),
+    'TARGET_DB_USER': t.get('TARGET_DB_USER', 'iqb_tba_db_user'),
+    'TARGET_ALLOW_LOADTEST': t.get('TARGET_ALLOW_LOADTEST', ''),
+    'TARGET_ALLOWED_HOST': t.get('TARGET_ALLOWED_HOST', ''),
+}
+for k, v in vals.items():
+    print(f'{k}={shlex.quote(v)}')
+")"
+
+# 2. Preflight safety & health checks.
+URL_HOST="$(echo "$TARGET_URL" | sed -E 's|^https?://([^/:]+).*|\1|')"
+if [[ "${TARGET_ALLOW_LOADTEST,,}" != "yes" || "$TARGET_ALLOWED_HOST" != "$URL_HOST" ]]; then
+  echo "REFUSED: Set TARGET_ALLOW_LOADTEST=yes and TARGET_ALLOWED_HOST=$URL_HOST in $TARGET_ENV." >&2
+  exit 2
+fi
+
+FD_LIMIT="$(ulimit -n)"
+if [[ "$FD_LIMIT" -lt 16384 ]]; then
+  echo "PREFLIGHT FAILED: ulimit -n is $FD_LIMIT (need >= 16384). Run: ulimit -n 65535" >&2
+  exit 2
+fi
+
+CURL_ARGS=(-sf --max-time 10)
+if [[ -n "$TARGET_TLS_CA" ]]; then
+  CURL_ARGS+=(--cacert "$TARGET_TLS_CA")
+fi
+curl "${CURL_ARGS[@]}" "$TARGET_URL/health" >/dev/null || { echo "PREFLIGHT FAILED: $TARGET_URL/health unreachable" >&2; exit 2; }
+curl "${CURL_ARGS[@]}" "$TARGET_URL/api/version" >/dev/null || { echo "PREFLIGHT FAILED: $TARGET_URL/api/version unreachable" >&2; exit 2; }
+
+SSH_DEST=""
+CLOCK_OFFSET_MS=0
+if [[ "$LOCAL_TARGET" -eq 0 ]]; then
+  if [[ -z "$TARGET_SSH_HOST" ]]; then
+    echo "PREFLIGHT FAILED: TARGET_SSH_HOST is empty (or pass --local if Testcenter is on this host)." >&2
+    exit 2
+  fi
+  SSH_DEST="${TARGET_SSH_USER:+${TARGET_SSH_USER}@}${TARGET_SSH_HOST}"
+  t1="$(date -u +%s%3N)"
+  remote_ms="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_DEST" 'date -u +%s%3N')" || {
+    echo "PREFLIGHT FAILED: SSH to $SSH_DEST failed." >&2; exit 2;
+  }
+  t2="$(date -u +%s%3N)"
+  local_mid=$(( (t1 + t2) / 2 ))
+  CLOCK_OFFSET_MS=$(( remote_ms - local_mid ))
+  abs_offset="${CLOCK_OFFSET_MS#-}"
+  if [[ "$abs_offset" -gt 100 ]]; then
+    echo "PREFLIGHT FAILED: Clock offset between load machine and target is ${CLOCK_OFFSET_MS}ms (limit: 100ms)." >&2
+    exit 2
+  fi
+fi
+
+# 3. Create immutable run folder + manifest.json.
+RUN_ID="$(date -u +%Y%m%d_%H%M%S)_${SCENARIO_NAME}_${LABEL}"
+RUN_DIR="$LOCUST_DIR/results/$RUN_ID"
+mkdir -p "$RUN_DIR"
+
+GIT_SHA="$(git -C "$LOCUST_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+"$PYTHON" -c "
+import json, os, platform, sys
+from datetime import datetime, timezone
+sys.path.insert(0, '$LOCUST_DIR/src')
+import config_loader
+manifest = {
+    'run_id': '$RUN_ID',
+    'utc_start': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    'git_sha': '$GIT_SHA',
+    'target_url': '$TARGET_URL',
+    'workspace': '$TARGET_WORKSPACE',
+    'clock_offset_ms': int('$CLOCK_OFFSET_MS'),
+    'load_host': {'hostname': platform.node(), 'cpus': os.cpu_count()},
+    'scenario': config_loader.load_scenario('$SCENARIO'),
+}
+with open('$RUN_DIR/manifest.json', 'w', encoding='utf-8') as f:
+    json.dump(manifest, f, indent=2)
+"
+
+# 4. Generate schedule.csv for exam scenarios.
+SCHEDULE_CSV=""
+if [[ "$SCENARIO_MODE" == "exam" ]]; then
+  ACCOUNTS_PATH="$TARGET_ACCOUNTS_CSV"
+  [[ "$ACCOUNTS_PATH" != /* ]] && ACCOUNTS_PATH="$LOCUST_DIR/$ACCOUNTS_PATH"
+  SCHEDULE_CSV="$RUN_DIR/schedule.csv"
+  "$PYTHON" "$LOCUST_DIR/src/scheduler.py" --accounts "$ACCOUNTS_PATH" --scenario "$SCENARIO" --out "$SCHEDULE_CSV"
+fi
+
+# 5. Start outbound & target monitors with guaranteed trap cleanup.
+OUTBOUND_MON_PID=""
+TARGET_MON_PID=""
+REMOTE_MON_DIR="/tmp/tc_mon_${RUN_ID}"
+
+cleanup() {
+  trap - EXIT INT TERM
+  if [[ -n "$OUTBOUND_MON_PID" ]]; then
+    kill "$OUTBOUND_MON_PID" 2>/dev/null || true
+    wait "$OUTBOUND_MON_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$TARGET_MON_PID" ]]; then
+    kill "$TARGET_MON_PID" 2>/dev/null || true
+    wait "$TARGET_MON_PID" 2>/dev/null || true
+  fi
+  if [[ "$LOCAL_TARGET" -eq 0 && -n "$SSH_DEST" ]]; then
+    ssh -o BatchMode=yes "$SSH_DEST" "pkill -f 'monitor_target.sh $REMOTE_MON_DIR' 2>/dev/null || true" 2>/dev/null || true
+    scp -q "$SSH_DEST:$REMOTE_MON_DIR/*" "$RUN_DIR/" 2>/dev/null || true
+    ssh -o BatchMode=yes "$SSH_DEST" "rm -rf '$REMOTE_MON_DIR'" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+"$PYTHON" "$SCRIPT_DIR/monitor_outbound.py" --out "$RUN_DIR/outbound_metrics.csv" --interval 5 &
+OUTBOUND_MON_PID=$!
+
+if [[ "$LOCAL_TARGET" -eq 1 ]]; then
+  "$SCRIPT_DIR/monitor_target.sh" "$RUN_DIR" "$TARGET_COMPOSE_DIR" 5 "$TARGET_DB_USER" "$TARGET_DB_NAME" &
+  TARGET_MON_PID=$!
+else
+  scp -q "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:/tmp/monitor_target.sh"
+  ssh -o BatchMode=yes "$SSH_DEST" \
+    "chmod +x /tmp/monitor_target.sh && /tmp/monitor_target.sh '$REMOTE_MON_DIR' '$TARGET_COMPOSE_DIR' 5 '$TARGET_DB_USER' '$TARGET_DB_NAME'" &
+  TARGET_MON_PID=$!
+fi
+
+# 6. Run Locust headless.
+LOCUST_ARGS=(
+  --scenario "$SCENARIO"
+  --target-env "$TARGET_ENV"
+  --headless
+  --csv "$RUN_DIR/locust"
+  --csv-full-history
+  --html "$RUN_DIR/report.html"
+  -u "$TOTAL_USERS"
+  -r 500
+  -t "${RUN_TIME_S}s"
+)
+if [[ "$PROCESSES" -ne 1 ]]; then
+  LOCUST_ARGS+=(--processes "$PROCESSES")
+fi
+
+if [[ "$SCENARIO_MODE" == "probe" ]]; then
+  "$LOCUST" -f "$LOCUST_DIR/src/probe.py" "${LOCUST_ARGS[@]}" || true
+else
+  START_EPOCH=$(( $(date +%s) + 15 ))
+  "$LOCUST" -f "$LOCUST_DIR/src/locustfile.py" \
+    --schedule "$SCHEDULE_CSV" \
+    --start-epoch "$START_EPOCH" \
+    --run-dir "$RUN_DIR" \
+    "${LOCUST_ARGS[@]}" || true
+fi
+
+# 7. Stop monitors, merge pupils_*.csv, run integrity check + summary.
+cleanup
+
+if [[ "$SCENARIO_MODE" == "exam" ]]; then
+  "$PYTHON" -c "
+import csv, pathlib
+run_dir = pathlib.Path('$RUN_DIR')
+files = sorted(run_dir.glob('pupils_*.csv'))
+if files:
+    rows = []
+    fieldnames = None
+    for f in files:
+        with f.open(encoding='utf-8', newline='') as fh:
+            r = csv.DictReader(fh)
+            fieldnames = fieldnames or r.fieldnames
+            rows.extend(r)
+    with (run_dir / 'pupils.csv').open('w', encoding='utf-8', newline='') as out:
+        w = csv.DictWriter(out, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerows(rows)
+"
+  INTEGRITY_ARGS=(--pupils "$RUN_DIR/pupils.csv" --target-env "$TARGET_ENV" --out "$RUN_DIR/integrity.json")
+  [[ "$LOCAL_TARGET" -eq 1 ]] && INTEGRITY_ARGS+=(--local)
+  "$PYTHON" "$SCRIPT_DIR/check_integrity.py" "${INTEGRITY_ARGS[@]}" || true
+fi
+
+if [[ -x "$SCRIPT_DIR/summarize.py" ]]; then
+  "$PYTHON" "$SCRIPT_DIR/summarize.py" --run-dir "$RUN_DIR" || true
+fi
+
+echo "Run complete: $RUN_DIR"
