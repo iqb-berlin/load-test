@@ -123,7 +123,7 @@ Without `--headless`, Locust serves a web UI on port 8089. To require a login:
 
 ## 5. Deprecated Legacy Scripts (`src/legacy/`)
 
-The original pre-V1 scripts (`start_test.py`, `unit_navigation.py`, `start_and_navigate.py`, `login_util.py`, plus `config.json_template` and `resource/`) are **deprecated** and moved to `src/legacy/`. They are kept temporarily for reference only—use `src/probe.py` and `src/locustfile.py` for all new runs.
+The original pre-V1 scripts (`start_test.py`, `unit_navigation.py`, `start_and_navigate.py`, `login_util.py`) are **deprecated** and moved to `src/legacy/`. They are kept temporarily for reference only—use `src/probe.py` and `src/locustfile.py` for all new runs.
 
 ---
 
