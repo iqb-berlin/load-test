@@ -1,0 +1,10 @@
+{
+  "name": "probe",
+  "mode": "probe",
+  "seed": 42,
+  "timeout_s": 15,
+  "retries": 0,
+  "users": 10,
+  "target_rps": 50,
+  "duration_s": 120
+}

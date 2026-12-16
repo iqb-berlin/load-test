@@ -1,0 +1,17 @@
+{
+  "name": "smoke",
+  "mode": "exam",
+  "seed": 42,
+  "booklet_name": "BOOKLET.SAMPLE-1",
+  "loading_mode": "LAZY",
+  "lock_test_on_termination": false,
+  "timeout_s": 60,
+  "retries": 4,
+  "classes": 1,
+  "pupils_per_class": 30,
+  "arrival_window_s": 30,
+  "exam_duration_s": 180,
+  "response_interval_s": 15,
+  "unit_state_interval_s": 15,
+  "test_state_interval_s": 1
+}
