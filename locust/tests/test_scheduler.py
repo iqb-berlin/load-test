@@ -56,6 +56,9 @@ def test_four_workers_31_accounts_executes_every_account_exactly_once(tmp_path):
     schedule_csv = tmp_path / "schedule.csv"
     scheduler.generate_schedule(accounts_csv, scenario_data, schedule_csv)
 
+    target_env = tmp_path / "target.env"
+    target_env.write_text("TARGET_URL=https://tc.example.invalid\nTARGET_WORKSPACE=ws_1\n", encoding="utf-8")
+
     run_dir = tmp_path / "run_out"
     locust_bin = LOCUST_ROOT / ".venv" / "bin" / "locust"
     subprocess.run(
@@ -63,7 +66,7 @@ def test_four_workers_31_accounts_executes_every_account_exactly_once(tmp_path):
             str(locust_bin),
             "-f", str(SRC_DIR / "locustfile.py"),
             "--scenario", str(scenario_file),
-            "--target-env", str(LOCUST_ROOT / "config" / "target.env.template"),
+            "--target-env", str(target_env),
             "--schedule", str(schedule_csv),
             "--run-dir", str(run_dir),
             "--processes", "4",
