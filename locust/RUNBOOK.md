@@ -51,24 +51,24 @@ awk -v b=$((SIZE * 800)) -v ms=$((T1 - T0)) 'BEGIN { mbs=(b/1048576)/(ms/1000); 
 
 ---
 
-## 2. Prepare Target Testcenter & Golden DB Snapshot
+## 2. Prepare Target Testcenter & Golden Snapshot
 
 1. Generate accounts and upload `data/Testtakers.xml` (plus your booklet/units/resources) into the target workspace via the Testcenter Admin UI.
 2. Generate `data/booklet_manifest.json` from your local workspace folder (see `README.md`).
-3. Take a **one-time clean DB snapshot** on the target host *before* running any load tests (leaves Traefik TLS certificates untouched):
+3. Take a **one-time clean snapshot** on the target host *before* running any load tests (dumps Postgres + `backend_vol` with SHA-256 checksums; leaves Traefik TLS certs untouched):
 ```bash
 cd /opt/testcenter
-docker compose exec -T db pg_dump -U iqb_tba_db_user -Fc iqb_tba_testcenter > /tmp/tc_golden.dump
+make testcenter-backup
+# Note the printed backup path, e.g.: backup/2026-12-17T00-50-00Z
 ```
 
-### Manual 3-Command Clean Reset (Before Every Official Run)
+### Clean Reset (Before Every Official Run)
 ```bash
 cd /opt/testcenter
-docker compose stop backend broadcaster file-server cache-server
-docker compose exec -T db pg_restore -U iqb_tba_db_user -d iqb_tba_testcenter --clean --if-exists < /tmp/tc_golden.dump
-docker compose up -d backend broadcaster file-server cache-server
+make testcenter-restore BACKUP=backup/<UTC-timestamp>
 ```
-Wait ~10 seconds and confirm `curl -sf https://<TARGET_HOST>/api/version` returns HTTP 200.
+*(For a faster DB-only reset between runs when workspace files haven't changed, you can also use `make testcenter-dump-db` / `make testcenter-restore-db`.)*
+Wait ~10 seconds and confirm `curl -skf https://<TARGET_HOST>/api/version` returns HTTP 200.
 
 ---
 
