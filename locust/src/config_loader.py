@@ -103,6 +103,10 @@ def load_env(path_str: str) -> dict:
     if ca and not Path(ca).is_file():
         raise ConfigError(f"{path}: TARGET_TLS_CA file not found: {ca}")
 
+    for bool_key in ("TARGET_TLS_INSECURE", "TARGET_ALLOW_LOADTEST"):
+        if bool_key in env and env[bool_key].lower() not in ("true", "false"):
+            raise ConfigError(f"{path}: {bool_key} must be 'true' or 'false'")
+
     return env
 
 

@@ -47,7 +47,7 @@ def on_locust_init(environment, **_kwargs):
         environment.host = target["TARGET_URL"]
 
     # Configure TLS on FastHttpUser (strict by default; opt-in insecure for Traefik default cert).
-    if target.get("TARGET_TLS_INSECURE", "").lower() == "yes":
+    if target.get("TARGET_TLS_INSECURE", "false").lower() == "true":
         ScheduledUser.insecure = True
         ScheduledUser.ssl_context_factory = None
     else:

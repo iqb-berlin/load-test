@@ -34,7 +34,7 @@ def on_probe_init(environment, **_kwargs):
     if not environment.host:
         environment.host = target["TARGET_URL"]
 
-    if target.get("TARGET_TLS_INSECURE", "").lower() == "yes":
+    if target.get("TARGET_TLS_INSECURE", "false").lower() == "true":
         ProbeUser.insecure = True
         ProbeUser.ssl_context_factory = None
     else:

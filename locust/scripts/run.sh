@@ -56,7 +56,7 @@ vals = {
     'RUN_TIME_S': str(run_time_s),
     'TARGET_URL': t['TARGET_URL'],
     'TARGET_TLS_CA': t.get('TARGET_TLS_CA', ''),
-    'TARGET_TLS_INSECURE': t.get('TARGET_TLS_INSECURE', 'no'),
+    'TARGET_TLS_INSECURE': t.get('TARGET_TLS_INSECURE', 'false'),
     'TARGET_WORKSPACE': t['TARGET_WORKSPACE'],
     'TARGET_ACCOUNTS_CSV': t.get('TARGET_ACCOUNTS_CSV', ''),
     'TARGET_SSH_HOST': t.get('TARGET_SSH_HOST', ''),
@@ -73,8 +73,8 @@ for k, v in vals.items():
 
 # 2. Preflight safety & health checks.
 URL_HOST="$(echo "$TARGET_URL" | sed -E 's|^https?://([^/:]+).*|\1|')"
-if [[ "${TARGET_ALLOW_LOADTEST,,}" != "yes" || "$TARGET_ALLOWED_HOST" != "$URL_HOST" ]]; then
-  echo "REFUSED: Set TARGET_ALLOW_LOADTEST=yes and TARGET_ALLOWED_HOST=$URL_HOST in $TARGET_ENV." >&2
+if [[ "${TARGET_ALLOW_LOADTEST,,}" != "true" || "$TARGET_ALLOWED_HOST" != "$URL_HOST" ]]; then
+  echo "REFUSED: Set TARGET_ALLOW_LOADTEST=true and TARGET_ALLOWED_HOST=$URL_HOST in $TARGET_ENV." >&2
   exit 2
 fi
 
@@ -85,7 +85,7 @@ if [[ "$FD_LIMIT" -lt 16384 ]]; then
 fi
 
 CURL_ARGS=(-sf --max-time 10)
-if [[ "${TARGET_TLS_INSECURE,,}" == "yes" ]]; then
+if [[ "${TARGET_TLS_INSECURE,,}" == "true" ]]; then
   CURL_ARGS+=(-k)
 elif [[ -n "$TARGET_TLS_CA" ]]; then
   CURL_ARGS+=(--cacert "$TARGET_TLS_CA")

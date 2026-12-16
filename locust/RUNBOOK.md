@@ -73,7 +73,7 @@ From the load machine inside `locust/`:
    ```bash
    cp config/target.env.template config/target.env
    # Edit TARGET_URL, TARGET_WORKSPACE, TARGET_SSH_HOST, TARGET_SSH_USER,
-   # TARGET_ALLOW_LOADTEST=yes, TARGET_ALLOWED_HOST=<hostname>
+   # TARGET_ALLOW_LOADTEST=true, TARGET_ALLOWED_HOST=<hostname>
    ```
 
 2. **Run `probe` (2 min reachability & DB-connect baseline):**
