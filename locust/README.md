@@ -117,7 +117,19 @@ Run on the target Testcenter host (or via SSH) during a test:
 ```
 Writes `target_host.csv`, `target_docker.csv`, and `target_health_{pre,post}.csv`.
 
-### D. Unit Tests (`pytest`)
+### D. Post-Run Answer Integrity Check (`scripts/check_integrity.py`)
+
+Verifies that pupils' final saved answers actually landed in Testcenter's Postgres `unit_data` table (exits `0` if 100% match, `1` if any missing or mismatched):
+```bash
+cd locust
+./.venv/bin/python scripts/check_integrity.py \
+  --pupils results/smoke_manual \
+  --target-env config/target.env \
+  --out results/smoke_manual/integrity.json
+```
+Add `--local` if Testcenter Docker Compose is running on the same host (no SSH).
+
+### E. Unit Tests (`pytest`)
 
 Run the harness unit tests (no live Testcenter required):
 ```bash
