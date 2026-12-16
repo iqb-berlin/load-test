@@ -92,7 +92,8 @@ From the load machine inside `locust/`:
    ```bash
    ./scripts/run.sh smoke v1-check
    ```
-   *(Pass `--local` only for quick dev verification when Testcenter runs on the same machine.)*
+   - Pass `--local` if Testcenter runs on the same machine.
+   - **No SSH access from the load machine?** Leave `TARGET_SSH_HOST=` empty in `config/target.env` so `run.sh` skips SSH steps automatically. You can still copy `scripts/monitor_target.sh` onto the target host and run it standalone during the test (`./monitor_target.sh /tmp/tc_mon /opt/testcenter 5`), then copy its CSVs into your run folder and re-run `./.venv/bin/python scripts/summarize.py --run-dir <run_folder>`.
 
 4. **Scale up to a medium test** (e.g., edit a copy of `scenarios/smoke.json` with `classes: 17` for ~510 pupils, `arrival_window_s: 120`, and run with `--processes 4`):
    ```bash

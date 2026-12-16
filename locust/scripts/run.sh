@@ -97,21 +97,21 @@ SSH_DEST=""
 CLOCK_OFFSET_MS=0
 if [[ "$LOCAL_TARGET" -eq 0 ]]; then
   if [[ -z "$TARGET_SSH_HOST" ]]; then
-    echo "PREFLIGHT FAILED: TARGET_SSH_HOST is empty (or pass --local if Testcenter is on this host)." >&2
-    exit 2
-  fi
-  SSH_DEST="${TARGET_SSH_USER:+${TARGET_SSH_USER}@}${TARGET_SSH_HOST}"
-  t1="$(date -u +%s%3N)"
-  remote_ms="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_DEST" 'date -u +%s%3N')" || {
-    echo "PREFLIGHT FAILED: SSH to $SSH_DEST failed." >&2; exit 2;
-  }
-  t2="$(date -u +%s%3N)"
-  local_mid=$(( (t1 + t2) / 2 ))
-  CLOCK_OFFSET_MS=$(( remote_ms - local_mid ))
-  abs_offset="${CLOCK_OFFSET_MS#-}"
-  if [[ "$abs_offset" -gt 100 ]]; then
-    echo "PREFLIGHT FAILED: Clock offset between load machine and target is ${CLOCK_OFFSET_MS}ms (limit: 100ms)." >&2
-    exit 2
+    echo "NOTE: TARGET_SSH_HOST is empty — skipping remote target monitor and remote DB integrity check."
+  else
+    SSH_DEST="${TARGET_SSH_USER:+${TARGET_SSH_USER}@}${TARGET_SSH_HOST}"
+    t1="$(date -u +%s%3N)"
+    remote_ms="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_DEST" 'date -u +%s%3N')" || {
+      echo "PREFLIGHT FAILED: SSH to $SSH_DEST failed." >&2; exit 2;
+    }
+    t2="$(date -u +%s%3N)"
+    local_mid=$(( (t1 + t2) / 2 ))
+    CLOCK_OFFSET_MS=$(( remote_ms - local_mid ))
+    abs_offset="${CLOCK_OFFSET_MS#-}"
+    if [[ "$abs_offset" -gt 100 ]]; then
+      echo "PREFLIGHT FAILED: Clock offset between load machine and target is ${CLOCK_OFFSET_MS}ms (limit: 100ms)." >&2
+      exit 2
+    fi
   fi
 fi
 
@@ -178,7 +178,7 @@ OUTBOUND_MON_PID=$!
 if [[ "$LOCAL_TARGET" -eq 1 ]]; then
   "$SCRIPT_DIR/monitor_target.sh" "$RUN_DIR" "$TARGET_COMPOSE_DIR" 5 "$TARGET_DB_USER" "$TARGET_DB_NAME" &
   TARGET_MON_PID=$!
-else
+elif [[ -n "$SSH_DEST" ]]; then
   scp -q "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:/tmp/monitor_target.sh"
   ssh -o BatchMode=yes "$SSH_DEST" \
     "chmod +x /tmp/monitor_target.sh && /tmp/monitor_target.sh '$REMOTE_MON_DIR' '$TARGET_COMPOSE_DIR' 5 '$TARGET_DB_USER' '$TARGET_DB_NAME'" &
@@ -233,9 +233,11 @@ if files:
         w.writeheader()
         w.writerows(rows)
 "
-  INTEGRITY_ARGS=(--pupils "$RUN_DIR/pupils.csv" --target-env "$TARGET_ENV" --out "$RUN_DIR/integrity.json")
-  [[ "$LOCAL_TARGET" -eq 1 ]] && INTEGRITY_ARGS+=(--local)
-  "$PYTHON" "$SCRIPT_DIR/check_integrity.py" "${INTEGRITY_ARGS[@]}" || true
+  if [[ "$LOCAL_TARGET" -eq 1 || -n "$SSH_DEST" ]]; then
+    INTEGRITY_ARGS=(--pupils "$RUN_DIR/pupils.csv" --target-env "$TARGET_ENV" --out "$RUN_DIR/integrity.json")
+    [[ "$LOCAL_TARGET" -eq 1 ]] && INTEGRITY_ARGS+=(--local)
+    "$PYTHON" "$SCRIPT_DIR/check_integrity.py" "${INTEGRITY_ARGS[@]}" || true
+  fi
 fi
 
 if [[ -x "$SCRIPT_DIR/summarize.py" ]]; then
