@@ -7,3 +7,4 @@ locust.conf
 locust-ui.conf
 results/
 output/
+data/

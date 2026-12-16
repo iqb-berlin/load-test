@@ -62,6 +62,53 @@ To protect it with a username and password, `src/web_auth.py` adds a login page:
 ## Distribute the load generation
 - When testing a lot of users, one process may not be able to generate the load. `locust --processes <number>` starts that many worker processes on the same machine. `locust --processes -1` starts one per CPU core.
 
+# Generating Test Data (V1)
+
+Run `scripts/generate_data.py` from inside the `locust/` directory (uses Python's standard library only):
+
+## 1. Generate `Testtakers.xml` and `accounts.csv`
+
+Generate 1 class (30 pupils + 1 teacher, plus 1 warmup class) for a `smoke` run:
+```bash
+cd locust
+./.venv/bin/python scripts/generate_data.py testtakers \
+  --classes 1 \
+  --pupils-per-class 30 \
+  --booklet BOOKLET.SAMPLE-1 \
+  --out-xml data/Testtakers.xml \
+  --out-csv data/accounts.csv
+```
+
+Generate the full 5,000-pupil scale (167 classes capped at 5,000 pupils + 167 teachers + 1 warmup class):
+```bash
+./.venv/bin/python scripts/generate_data.py testtakers \
+  --classes 167 \
+  --pupils-per-class 30 \
+  --max-pupils 5000 \
+  --booklet BOOKLET.SAMPLE-1 \
+  --seed 42 \
+  --out-xml data/Testtakers.xml \
+  --out-csv data/accounts.csv
+```
+
+Optional flags:
+- `--prefix lt` — username prefix (produces e.g. `lt_c001_p01` and `lt_c001_t01`).
+- `--password ""` (or a fixed string) — use a fixed/empty password instead of seeded random passwords.
+- `--no-warmup` — skip the extra `warmup` class.
+
+Upload the generated `data/Testtakers.xml` into your Testcenter workspace via the Admin UI. `data/` is gitignored.
+
+## 2. Generate `booklet_manifest.json`
+
+Extract the ordered units and expected resource byte sizes from a local folder containing your Testcenter booklet XML, unit XMLs, and resource files (e.g., Testcenter's `sampledata/`):
+```bash
+cd locust
+./.venv/bin/python scripts/generate_data.py manifest \
+  --workspace-dir /path/to/testcenter/sampledata \
+  --booklet-xml /path/to/testcenter/sampledata/Booklet.xml \
+  --out data/booklet_manifest.json
+```
+
 # Troubleshooting
 
 ## ulimit
