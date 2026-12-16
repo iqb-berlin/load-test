@@ -56,6 +56,7 @@ vals = {
     'RUN_TIME_S': str(run_time_s),
     'TARGET_URL': t['TARGET_URL'],
     'TARGET_TLS_CA': t.get('TARGET_TLS_CA', ''),
+    'TARGET_TLS_INSECURE': t.get('TARGET_TLS_INSECURE', 'no'),
     'TARGET_WORKSPACE': t['TARGET_WORKSPACE'],
     'TARGET_ACCOUNTS_CSV': t.get('TARGET_ACCOUNTS_CSV', ''),
     'TARGET_SSH_HOST': t.get('TARGET_SSH_HOST', ''),
@@ -84,7 +85,9 @@ if [[ "$FD_LIMIT" -lt 16384 ]]; then
 fi
 
 CURL_ARGS=(-sf --max-time 10)
-if [[ -n "$TARGET_TLS_CA" ]]; then
+if [[ "${TARGET_TLS_INSECURE,,}" == "yes" ]]; then
+  CURL_ARGS+=(-k)
+elif [[ -n "$TARGET_TLS_CA" ]]; then
   CURL_ARGS+=(--cacert "$TARGET_TLS_CA")
 fi
 curl "${CURL_ARGS[@]}" "$TARGET_URL/health" >/dev/null || { echo "PREFLIGHT FAILED: $TARGET_URL/health unreachable" >&2; exit 2; }

@@ -34,8 +34,12 @@ def on_probe_init(environment, **_kwargs):
     if not environment.host:
         environment.host = target["TARGET_URL"]
 
-    ProbeUser.insecure = False
-    ProbeUser.ssl_context_factory = http_client.make_ssl_context_factory(target.get("TARGET_TLS_CA", ""))
+    if target.get("TARGET_TLS_INSECURE", "").lower() == "yes":
+        ProbeUser.insecure = True
+        ProbeUser.ssl_context_factory = None
+    else:
+        ProbeUser.insecure = False
+        ProbeUser.ssl_context_factory = http_client.make_ssl_context_factory(target.get("TARGET_TLS_CA", ""))
     ProbeUser.timeout = float(scenario["timeout_s"])
 
     users = max(1, int(scenario.get("users", 10)))

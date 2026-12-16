@@ -46,9 +46,13 @@ def on_locust_init(environment, **_kwargs):
     if not environment.host:
         environment.host = target["TARGET_URL"]
 
-    # Configure TLS on FastHttpUser (insecure=False + optional custom CA).
-    ScheduledUser.insecure = False
-    ScheduledUser.ssl_context_factory = http_client.make_ssl_context_factory(target.get("TARGET_TLS_CA", ""))
+    # Configure TLS on FastHttpUser (strict by default; opt-in insecure for Traefik default cert).
+    if target.get("TARGET_TLS_INSECURE", "").lower() == "yes":
+        ScheduledUser.insecure = True
+        ScheduledUser.ssl_context_factory = None
+    else:
+        ScheduledUser.insecure = False
+        ScheduledUser.ssl_context_factory = http_client.make_ssl_context_factory(target.get("TARGET_TLS_CA", ""))
     ScheduledUser.timeout = float(scenario["timeout_s"])
 
     manifest_raw = target.get("TARGET_BOOKLET_MANIFEST", "").strip()
