@@ -20,11 +20,16 @@ def make_password(rng: random.Random, fixed_password: str | None) -> str:
 
 def generate_testtakers(args) -> None:
     rng = random.Random(args.seed)
-    root = ET.Element("Testtakers")
+    root = ET.Element(
+        "Testtakers",
+        {
+            "xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
+            "xsi:noNamespaceSchemaLocation": "https://w3id.org/iqb/spec/testcenter-testtaker-xml/18.3",
+        },
+    )
 
     meta = ET.SubElement(root, "Metadata")
-    ET.SubElement(meta, "Id").text = f"{args.prefix}_testtakers"
-    ET.SubElement(meta, "Label").text = f"Load test accounts ({args.classes} classes)"
+    ET.SubElement(meta, "Description").text = f"Load test accounts ({args.classes} classes)"
 
     rows = []
     remaining = args.max_pupils if args.max_pupils is not None else args.classes * args.pupils_per_class

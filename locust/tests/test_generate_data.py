@@ -2,12 +2,14 @@
 
 import csv
 import json
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "generate_data.py"
+TESTTAKERS_XSD = Path(__file__).resolve().parent / "schemas" / "testtakers-18.3.xsd"
 
 
 def test_generate_testtakers_2_classes_and_167_classes_capped(tmp_path):
@@ -25,6 +27,10 @@ def test_generate_testtakers_2_classes_and_167_classes_capped(tmp_path):
     )
 
     root = ET.parse(xml_out).getroot()
+    assert root.find("Metadata/Description") is not None
+    assert root.find("Metadata/Id") is None
+    if shutil.which("xmllint"):
+        subprocess.run(["xmllint", "--noout", "--schema", str(TESTTAKERS_XSD), str(xml_out)], check=True)
     groups = root.findall("Group")
     assert [g.attrib["id"] for g in groups] == ["c001", "c002", "warmup"]
     assert len(groups[0].findall("Login")) == 31  # 30 pupils + 1 teacher
