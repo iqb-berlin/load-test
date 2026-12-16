@@ -1,3 +1,4 @@
+# DEPRECATED: Legacy pre-V1 script. Use locust/src/locustfile.py instead.
 import logging
 
 from locust import run_single_user

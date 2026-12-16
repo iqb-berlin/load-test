@@ -1,3 +1,4 @@
+# DEPRECATED: Legacy pre-V1 script. Use locust/src/locustfile.py instead.
 import json
 import time
 from jsonschema import validate

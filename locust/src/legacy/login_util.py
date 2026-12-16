@@ -1,3 +1,4 @@
+# DEPRECATED: Legacy pre-V1 helper. Use locust/src/http_client.py instead.
 import json
 
 import gevent

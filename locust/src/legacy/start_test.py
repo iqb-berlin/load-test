@@ -1,3 +1,4 @@
+# DEPRECATED: Legacy pre-V1 script. Use locust/src/locustfile.py instead.
 import json
 from jsonschema import validate
 from locust import FastHttpUser, task, run_single_user, constant, between

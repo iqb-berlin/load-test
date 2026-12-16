@@ -1,74 +1,28 @@
-# Preparation
-- Copy your own version of `config.json_template` and `locust.conf_template` as `config.json` and `locust.conf` and configure them to your liking. Git ignores these files.
-- The templates are set up for a Testcenter on localhost with its sample data.
-- `config.json` handles arguments for the load scripts. `locust.conf` handles the Locust framework settings.
+# IQB Testcenter Load Tests (`locust/`)
 
-## Config and Resources
-Configure test parameters in `config.json`. The scripts read it from the directory `locust` is started in.
-- `hostname` is the hostname of the Testcenter. Specify with 'http://' or 'https://', even for localhost.
-- `username` and `password` are the credentials for the Testcenter.
-- `increment_user_id` makes the username differ for each simulated user. An incremented number is appended to the username.
-    - If set to false all users use the same login, meaning that the user MUST be of type `run-hot-restart` in the Testtakers.xml
-    - If set to true, the tested users must have the same name-prefix as given in `username` with a number appended, starting from 1.
-      E.g. if `username` is `testuser`, the users must be named `testuser1`, `testuser2`, etc.
-      Here the mode can be set to `run-hot-restart` or `run-hot-reload` in the Testtakers.xml.
-- `booklet_name` is the Id of the booklet to be used. The booklet MUST NOT be assigned an attribute `code` in the Testtakers.xml.
-  This booklet must exist in the workspace.
-- `workspace` is the workspace to be used.
-- `resource_dir` expects a directory, with 2 files present:
-    - resources.txt and units.txt
-    - These contain all the files that the program needs to download, each file on a new line. These files must exist in the workspace.
-    - resources.txt and units.txt may be empty to skip loading the type of resource.
-- `timeout` is the time in seconds after which a request counts as failed.
-- `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
-  As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
-  A user whose login, test start or test loading fails stops.
-- `file_service_mode` selects how resources are loaded. Keep it `true`: current Testcenter versions only serve resources through the file service.
+## 1. Setup
 
-# Test Scripts
-- `src/minimal.py` only requests the Testcenter version, as a baseline.
-- `src/start_test.py` logs in, starts the booklet and loads all units and resources once per user, like a group of test takers starting at the same time.
-- `src/unit_navigation.py` logs in once per user and then keeps changing unit and test states and saving responses, like test takers working on a booklet.
-- `src/start_and_navigate.py` combines both: it starts the booklet like `start_test.py` and then navigates like `unit_navigation.py`.
+Create a Python 3.10+ virtual environment and install dependencies:
+```bash
+cd locust
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
 
-# Running Locust
-- Create a Python virtual environment and install the dependencies. On Debian this needs the package `python3-venv`.
-  ```
-  cd locust
-  python3 -m venv venv
-  source venv/bin/activate
-  pip install -r requirements.txt
-  ```
-- Run `locust` in the `locust` directory. It starts the script set as `locustfile` in `locust.conf` in headless mode.
-- To run another script, add `-f`, e.g. `locust -f src/unit_navigation.py`
+Copy the target config template and fill in your non-production Testcenter server details:
+```bash
+cp config/target.env.template config/target.env
+```
+`config/target.env` and `data/` are gitignored.
 
-## Web UI with login
-Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.
-To protect it with a username and password, `src/web_auth.py` adds a login page:
-- Copy `locust-ui.conf_template` as `locust-ui.conf`, set `web-login-password` and restrict the file with `chmod 600 locust-ui.conf`. Git ignores this file.
-- Start the web UI with `locust --config locust-ui.conf`. The settings from `locust.conf` still apply unless `locust-ui.conf` overrides them.
-- To run another test script, override the locustfile and keep `src/web_auth.py`, e.g. `locust --config locust-ui.conf -f src/start_and_navigate.py,src/web_auth.py`
-- Locust refuses to start with `--web-login` if the username or password is missing or empty.
-- The UI uses plain HTTP, so the password is sent unencrypted. Only use it in a trusted network.
-- Every start of Locust ends all existing logins.
+---
 
-# Testing Recipes
-## Quick Testing
-- If you want to quickly test a new user/spawn-rate/iteration setup, use the CLI arguments `--users (-u)`, `spawn-rate (-r)` to override the settings in `locust.conf` 
+## 2. Generate Test Data (`scripts/generate_data.py`)
 
-## Spike Testing
-- When you want to declare a number of users that should be generated and run at once, set `users` and `spawn-rate` to the same number and run the test with the `--iterations <number>` or `-i <number>` flag with the same number as argument, e.g. `locust -f src/minimal.py -i 1000`
+### Generate `Testtakers.xml` and `accounts.csv`
 
-## Distribute the load generation
-- When testing a lot of users, one process may not be able to generate the load. `locust --processes <number>` starts that many worker processes on the same machine. `locust --processes -1` starts one per CPU core.
-
-# Generating Test Data (V1)
-
-Run `scripts/generate_data.py` from inside the `locust/` directory (uses Python's standard library only):
-
-## 1. Generate `Testtakers.xml` and `accounts.csv`
-
-Generate 1 class (30 pupils + 1 teacher, plus 1 warmup class) for a `smoke` run:
+1 class (30 pupils + 1 teacher, plus 1 warmup class) for a `smoke` run:
 ```bash
 cd locust
 ./.venv/bin/python scripts/generate_data.py testtakers \
@@ -79,7 +33,7 @@ cd locust
   --out-csv data/accounts.csv
 ```
 
-Generate the full 5,000-pupil scale (167 classes capped at 5,000 pupils + 167 teachers + 1 warmup class):
+Full 5,000-pupil scale (167 classes capped at 5,000 pupils + 167 teachers + 1 warmup class):
 ```bash
 ./.venv/bin/python scripts/generate_data.py testtakers \
   --classes 167 \
@@ -93,14 +47,14 @@ Generate the full 5,000-pupil scale (167 classes capped at 5,000 pupils + 167 te
 
 Optional flags:
 - `--prefix lt` — username prefix (produces e.g. `lt_c001_p01` and `lt_c001_t01`).
-- `--password ""` (or a fixed string) — use a fixed/empty password instead of seeded random passwords.
+- `--password ""` (or a fixed string) — fixed/empty password instead of seeded random passwords.
 - `--no-warmup` — skip the extra `warmup` class.
 
-Upload the generated `data/Testtakers.xml` into your Testcenter workspace via the Admin UI. `data/` is gitignored.
+Upload `data/Testtakers.xml` into your Testcenter workspace via the Admin UI.
 
-## 2. Generate `booklet_manifest.json`
+### Generate `booklet_manifest.json`
 
-Extract the ordered units and expected resource byte sizes from a local folder containing your Testcenter booklet XML, unit XMLs, and resource files (e.g., Testcenter's `sampledata/`):
+Extract ordered units and expected resource byte sizes from a local folder containing your Testcenter booklet XML, unit XMLs, and resource files (e.g., Testcenter's `sampledata/`):
 ```bash
 cd locust
 ./.venv/bin/python scripts/generate_data.py manifest \
@@ -109,13 +63,74 @@ cd locust
   --out data/booklet_manifest.json
 ```
 
-# Troubleshooting
+---
 
-## ulimit
-When running lots of users, the script may run into the OS-limit of open file descriptors.
-You may need to raise the allowed value before running the script. You can do that with `ulimit`. For example:
-```
-ulimit -n 10000
-```
-For larger values you may have to change the allowed value for your user in `/etc/security/limits.conf`
+## 3. Running V1 Load Tests
 
+### A. Reachability & Health Probe (`src/probe.py`)
+
+Hits `GET /health` (nginx/network) and `GET /api/version` (PHP + Postgres connect) at the rate defined in `scenarios/probe.json`:
+```bash
+cd locust
+./.venv/bin/locust -f src/probe.py \
+  --scenario probe \
+  --target-env config/target.env \
+  --headless -u 10 -r 10 -t 2m
+```
+
+### B. Pupil Exam Test (`src/locustfile.py`)
+
+1. Generate the deterministic login timetable (`schedule.csv`) for your scenario:
+```bash
+cd locust
+./.venv/bin/python src/scheduler.py \
+  --accounts data/accounts.csv \
+  --scenario smoke \
+  --out data/schedule_smoke.csv
+```
+
+2. Run Locust (single-process for small `smoke`, or `--processes 4` / `--processes -1` for multi-core):
+```bash
+START_EPOCH=$(($(date +%s) + 10))
+./.venv/bin/locust -f src/locustfile.py \
+  --scenario smoke \
+  --target-env config/target.env \
+  --schedule data/schedule_smoke.csv \
+  --start-epoch "$START_EPOCH" \
+  --run-dir results/smoke_manual \
+  --headless -u 30 -r 30 -t 5m
+```
+
+Each worker writes per-pupil results (`actual_login_s`, `ready_s`, `finish_s`, `retries`, `last_answer_hash`, etc.) to `results/smoke_manual/pupils_<pid>.csv`.
+
+### C. Unit Tests (`pytest`)
+
+Run the harness unit tests (no live Testcenter required):
+```bash
+cd locust
+./.venv/bin/pytest -v tests/
+```
+
+---
+
+## 4. Web UI with Login (`src/web_auth.py`)
+
+Without `--headless`, Locust serves a web UI on port 8089. To require a login:
+- Copy `locust-ui.conf_template` to `locust-ui.conf`, set `web-login-password`, and run `chmod 600 locust-ui.conf`.
+- Start with `locust --config locust-ui.conf -f src/locustfile.py,src/web_auth.py ...`.
+
+---
+
+## 5. Deprecated Legacy Scripts (`src/legacy/`)
+
+The original pre-V1 scripts (`start_test.py`, `unit_navigation.py`, `start_and_navigate.py`, `login_util.py`, plus `config.json_template` and `resource/`) are **deprecated** and moved to `src/legacy/`. They are kept temporarily for reference only—use `src/probe.py` and `src/locustfile.py` for all new runs.
+
+---
+
+## 6. Troubleshooting (`ulimit`)
+
+For large user counts, raise the open file descriptor limit before running Locust:
+```bash
+ulimit -n 65535
+```
+For permanent limits, update `/etc/security/limits.conf`.
