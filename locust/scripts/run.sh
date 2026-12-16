@@ -5,8 +5,20 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCUST_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-PYTHON="$LOCUST_DIR/.venv/bin/python"
-LOCUST="$LOCUST_DIR/.venv/bin/locust"
+# Detect active virtualenv ($VIRTUAL_ENV), else .venv / venv in locust/, else PATH.
+if [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/locust" ]]; then
+  PYTHON="$VIRTUAL_ENV/bin/python"
+  LOCUST="$VIRTUAL_ENV/bin/locust"
+elif [[ -x "$LOCUST_DIR/.venv/bin/locust" ]]; then
+  PYTHON="$LOCUST_DIR/.venv/bin/python"
+  LOCUST="$LOCUST_DIR/.venv/bin/locust"
+elif [[ -x "$LOCUST_DIR/venv/bin/locust" ]]; then
+  PYTHON="$LOCUST_DIR/venv/bin/python"
+  LOCUST="$LOCUST_DIR/venv/bin/locust"
+else
+  PYTHON="$(command -v python3 || true)"
+  LOCUST="$(command -v locust || true)"
+fi
 
 SCENARIO="${1:?Usage: ./scripts/run.sh <scenario> [label] [--local] [--processes N]}"
 shift
@@ -29,8 +41,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -x "$PYTHON" || ! -x "$LOCUST" ]]; then
-  echo "ERROR: locust/.venv not found. Run: cd locust && python3 -m venv .venv && pip install -r requirements.txt" >&2
+if [[ -z "$PYTHON" || -z "$LOCUST" || ! -x "$PYTHON" || ! -x "$LOCUST" ]]; then
+  echo "ERROR: Python/Locust not found. Activate your venv (source <venv>/bin/activate) or create locust/.venv." >&2
   exit 2
 fi
 

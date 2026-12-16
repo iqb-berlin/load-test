@@ -60,7 +60,7 @@ def test_four_workers_31_accounts_executes_every_account_exactly_once(tmp_path):
     target_env.write_text("TARGET_URL=https://tc.example.invalid\nTARGET_WORKSPACE=ws_1\n", encoding="utf-8")
 
     run_dir = tmp_path / "run_out"
-    locust_bin = LOCUST_ROOT / ".venv" / "bin" / "locust"
+    locust_bin = Path(sys.executable).parent / "locust"
     subprocess.run(
         [
             str(locust_bin),
