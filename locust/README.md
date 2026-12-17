@@ -1,6 +1,8 @@
 # IQB Testcenter Load Tests (`locust/`)
 
-> For step-by-step two-machine setup, OS tuning, `iperf3` checks, manual DB resets, and reading results, see [RUNBOOK.md](RUNBOOK.md).
+> **Which doc should I read?**
+> - **This file (`README.md`) — Reference & CLI Guide:** setting up the Python environment, generating `Testtakers.xml` / `booklet_manifest.json`, running individual Locust scripts or Web UI, and running `pytest`.
+> - **[RUNBOOK.md](RUNBOOK.md) — Operator's Benchmark Playbook:** preparing two machines, OS tuning, bandwidth checks, resetting Testcenter between runs, executing official tests, and diagnosing bottlenecks from `summary.md`.
 
 ## 1. Setup
 
@@ -56,7 +58,9 @@ Upload `data/Testtakers.xml` into your Testcenter workspace via the Admin UI.
 
 ### Generate `booklet_manifest.json`
 
-Extract ordered units and expected resource byte sizes from a local folder containing your Testcenter booklet XML, unit XMLs, and resource files (e.g., Testcenter's `sampledata/`):
+> **Prerequisite:** This repository does **not** include Testcenter booklet/unit/resource files. Before running any `exam` scenario, copy a local folder containing your booklet XML, unit XMLs, and resource files onto the load machine (for example, `sampledata/` from `iqb-berlin/testcenter`).
+
+Extract ordered units and expected resource byte sizes from that local folder:
 ```bash
 cd locust
 ./.venv/bin/python scripts/generate_data.py manifest \

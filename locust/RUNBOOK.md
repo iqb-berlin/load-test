@@ -1,5 +1,7 @@
 # IQB Testcenter Load Test Runbook (V1)
 
+> **Audience:** Engineers executing real benchmark runs on a dedicated load machine + target Testcenter server (OS tuning, bandwidth checks, clean DB resets, and reading verdicts). For local setup, data-generator flags, Web UI, and unit tests, see [README.md](README.md).
+>
 > **V1 Scope Reminder:** V1 tests the full HTTP/HTTPS path (`traefik`, `frontend`, `backend`, `file-server`, `db`, `cache-server`) with simulated pupils only. WebSockets (`broadcaster`) and teacher monitors are added in V2. Always label V1 results **"V1 HTTP/HTTPS only (no WebSockets / no teachers)"**.
 
 ---
@@ -53,9 +55,10 @@ awk -v b=$((SIZE * 800)) -v ms=$((T1 - T0)) 'BEGIN { mbs=(b/1048576)/(ms/1000); 
 
 ## 2. Prepare Target Testcenter & Golden Snapshot
 
-1. Generate accounts and upload `data/Testtakers.xml` (plus your booklet/units/resources) into the target workspace via the Testcenter Admin UI.
-2. Generate `data/booklet_manifest.json` from your local workspace folder (see `README.md`).
-3. Take a **one-time clean snapshot** on the target host *before* running any load tests (dumps Postgres + `backend_vol` with SHA-256 checksums; leaves Traefik TLS certs untouched):
+1. Copy a Testcenter workspace folder (e.g., `sampledata/` from `iqb-berlin/testcenter`, or your own booklet XML + unit XMLs + resource files) onto the **load machine** — this repo intentionally does not bundle assessment files, and `booklet_manifest.json` is required for all `exam` runs.
+2. Generate accounts (`Testtakers.xml` + `accounts.csv`) and `data/booklet_manifest.json` on the load machine (see [README.md §2 — Generate Test Data](README.md#2-generate-test-data-scriptsgenerate_datapy)).
+3. Upload `data/Testtakers.xml` and your booklet/units/resources into the target workspace via the Testcenter Admin UI.
+4. Take a **one-time clean snapshot** on the target host *before* running any load tests (dumps Postgres + `backend_vol` with SHA-256 checksums; leaves Traefik TLS certs untouched):
 ```bash
 cd /opt/testcenter
 make testcenter-backup
