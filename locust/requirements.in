@@ -1,0 +1,7 @@
+# Direct dependencies for locust/.
+# To update the locked requirements.txt from a clean Python 3.12 venv:
+#   pip install --upgrade pip && pip install -r requirements.in && pip freeze > requirements.txt
+fpdf2==2.8.2
+jsonschema==4.26.0
+locust==2.48.0
+psutil==7.0.0

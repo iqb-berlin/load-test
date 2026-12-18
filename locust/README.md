@@ -6,13 +6,15 @@
 
 ## 1. Setup
 
-Create a Python 3.10+ virtual environment and install dependencies:
+Create a Python 3.10+ (tested on 3.12) virtual environment and install the locked dependencies:
 ```bash
 cd locust
 python3 -m venv .venv
 source .venv/bin/activate
+pip install --upgrade pip
 pip install -r requirements.txt
 ```
+> Direct dependencies live in `requirements.in`; `requirements.txt` pins all transitive versions for reproducible runs. Make sure no other virtualenv is active when creating `.venv`.
 
 Copy the target config template and fill in your non-production Testcenter server details:
 ```bash
