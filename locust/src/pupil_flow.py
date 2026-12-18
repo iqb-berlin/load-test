@@ -117,8 +117,14 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         "last_answer_hash": "",
     }
     secrets = [password] if password else []
+    bg_greenlet = None
+    bg_state = {"retries": 0, "error": ""}
 
     def fail(msg: str) -> dict:
+        if bg_greenlet is not None and not bg_greenlet.ready():
+            bg_greenlet.kill(block=True)
+        result["retries"] += bg_state["retries"]
+        bg_state["retries"] = 0
         result["fatal_error"] = http_client.scrub_secrets(msg, secrets)
         result["finish_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
         return result
@@ -176,8 +182,6 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         return fail("GET /api/test/:id failed")
 
     # 4. Load units (Unit 1 first in LAZY mode, or all units in EAGER mode)
-    bg_greenlet = None
-    bg_state = {"retries": 0, "error": ""}
     if units:
         preload = units if loading_mode == "EAGER" else units[:1]
         for unit in preload:
@@ -245,8 +249,20 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         unit = units[unit_idx]
         uid, alias = unit["unit_id"], unit["alias"]
 
+        unit_entered_this_tick = False
         if unit_idx != current_unit_idx:
             current_unit_idx = unit_idx
+            resp, r = http_client.send_request(
+                user, "PATCH", f"/api/test/{test_id}/unit/{alias}/state",
+                name="PATCH /api/test/:id/unit/:alias/state",
+                retries=retries, headers=headers,
+                json={"newState": [{"key": "PLAYER", "content": "RUNNING", "timeStamp": clock.now_ms()}], "originalUnitId": uid},
+                secrets=secrets,
+            )
+            result["retries"] += r
+            if resp is None:
+                return fail(f"unit state failed ({alias})")
+
             resp, r = http_client.send_request(
                 user, "PATCH", f"/api/test/{test_id}/state", name="PATCH /api/test/:id/state",
                 retries=retries, headers=headers,
@@ -256,6 +272,7 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
             result["retries"] += r
             if resp is None:
                 return fail(f"unit navigation state failed ({alias})")
+            unit_entered_this_tick = True
 
         edit_seq += 1
         payload, digest = _make_answer_payload(account, uid, alias, edit_seq, clock.now_ms())
@@ -272,22 +289,24 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         result["last_edit_seq"] = edit_seq
         result["last_answer_hash"] = digest
 
-        resp, r = http_client.send_request(
-            user, "PATCH", f"/api/test/{test_id}/unit/{alias}/state",
-            name="PATCH /api/test/:id/unit/:alias/state",
-            retries=retries, headers=headers,
-            json={"newState": [{"key": "PLAYER", "content": "RUNNING", "timeStamp": clock.now_ms()}], "originalUnitId": uid},
-            secrets=secrets,
-        )
-        result["retries"] += r
-        if resp is None:
-            return fail(f"unit state failed ({alias})")
+        if not unit_entered_this_tick:
+            resp, r = http_client.send_request(
+                user, "PATCH", f"/api/test/{test_id}/unit/{alias}/state",
+                name="PATCH /api/test/:id/unit/:alias/state",
+                retries=retries, headers=headers,
+                json={"newState": [{"key": "PLAYER", "content": "RUNNING", "timeStamp": clock.now_ms()}], "originalUnitId": uid},
+                secrets=secrets,
+            )
+            result["retries"] += r
+            if resp is None:
+                return fail(f"unit state failed ({alias})")
 
         next_action += save_interval_s
 
     if bg_greenlet is not None:
         bg_greenlet.join()
         result["retries"] += bg_state["retries"]
+        bg_state["retries"] = 0
         if bg_state["error"]:
             return fail(f"background {bg_state['error']}")
 

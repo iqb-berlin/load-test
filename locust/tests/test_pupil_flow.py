@@ -37,6 +37,7 @@ class FakeResponse:
 class RecordingClient:
     def __init__(self):
         self.calls = []
+        self.created_units: set[str] = set()
 
     def request(self, method, path, **kwargs):
         self.calls.append((method, path, kwargs.get("json")))
@@ -46,6 +47,18 @@ class RecordingClient:
             return FakeResponse(200, b"123")
         if path.startswith("/fs/file/"):
             return FakeResponse(200, b"x" * 20)
+        if method == "PATCH" and path.startswith("/api/test/123/unit/") and path.endswith("/state"):
+            alias = path.split("/")[5]
+            self.created_units.add(alias)
+            return FakeResponse(200, b"ok")
+        if method == "PUT" and path.startswith("/api/test/123/unit/") and path.endswith("/response"):
+            alias = path.split("/")[5]
+            if alias not in self.created_units:
+                return FakeResponse(
+                    404,
+                    b"Unit response could not be saved because the unit does not exist (yet). Please try again.",
+                )
+            return FakeResponse(200, b"ok")
         return FakeResponse(200, b"ok")
 
 
@@ -81,6 +94,7 @@ def test_run_pupil_full_lazy_journey(monkeypatch):
 
     res = pupil_flow.run_pupil(user, row, scenario, target, manifest, start_epoch=1000.0)
     assert res["status"] == "OK"
+    assert res["retries"] == 0
     assert res["fatal_error"] == ""
     assert res["last_edit_seq"] >= 2
     assert res["last_answer_hash"] != ""
@@ -95,7 +109,70 @@ def test_run_pupil_full_lazy_journey(monkeypatch):
     # lock_test_on_termination is False by default
     assert ("PATCH", "/api/test/123/lock") not in paths
 
+    # Unit state creation must happen before first response save for every visited unit.
+    for alias in ("u1_a", "u2_a"):
+        state_idx = paths.index(("PATCH", f"/api/test/123/unit/{alias}/state"))
+        resp_idx = paths.index(("PUT", f"/api/test/123/unit/{alias}/response"))
+        assert state_idx < resp_idx
+
     # All response timestamps must be strictly increasing.
     response_ts = [body["timeStamp"] for m, p, body in client.calls if p.endswith("/response")]
     assert len(response_ts) >= 2
     assert response_ts == sorted(set(response_ts))
+
+
+def test_early_failure_stops_background_loader(monkeypatch):
+    real_sleep = pupil_flow.gevent.sleep
+    fake_now = [1000.0]
+    monkeypatch.setattr(pupil_flow.time, "time", lambda: fake_now[0])
+
+    def fake_sleep(s):
+        fake_now[0] += s
+        real_sleep(0)
+
+    monkeypatch.setattr(pupil_flow.gevent, "sleep", fake_sleep)
+
+    class BlockingBgFailingRespClient(RecordingClient):
+        def request(self, method, path, **kwargs):
+            if method == "GET" and path in (
+                "/api/test/123/unit/U2/alias/u2_a",
+                "/api/test/123/unit/U3/alias/u3_a",
+            ):
+                self.calls.append((method, path, kwargs.get("json")))
+                real_sleep(0.05)
+                return FakeResponse(200, b"ok")
+            if method == "PUT" and path.endswith("/response"):
+                self.calls.append((method, path, kwargs.get("json")))
+                return FakeResponse(500, b"internal server error")
+            return super().request(method, path, **kwargs)
+
+    client = BlockingBgFailingRespClient()
+    user = SimpleNamespace(client=client, timeout=10)
+    row = {
+        "account": "lt_c001_p02", "password": "pw2", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "0.0", "user_seed": "99:lt_c001_p02",
+    }
+    scenario = {
+        "booklet_name": "BOOKLET.SAMPLE-1", "loading_mode": "LAZY",
+        "lock_test_on_termination": False, "retries": 0,
+        "exam_duration_s": 30, "response_interval_s": 10,
+    }
+    target = {"TARGET_WORKSPACE": "ws_1"}
+    manifest = {
+        "spa_assets": ["/"],
+        "units": [
+            {"unit_id": "U1", "alias": "u1_a", "resources": [{"name": "u1.voud", "expected_bytes": 20}]},
+            {"unit_id": "U2", "alias": "u2_a", "resources": [{"name": "u2.voud", "expected_bytes": 20}]},
+            {"unit_id": "U3", "alias": "u3_a", "resources": [{"name": "u3.voud", "expected_bytes": 20}]},
+        ],
+    }
+
+    res = pupil_flow.run_pupil(user, row, scenario, target, manifest, start_epoch=1000.0)
+    assert res["status"] == "FAILED"
+    assert "response save failed" in res["fatal_error"]
+
+    calls_at_return = len(client.calls)
+    real_sleep(0.1)
+    assert len(client.calls) == calls_at_return
+    paths = [(m, p) for m, p, _ in client.calls]
+    assert ("GET", "/api/test/123/unit/U3/alias/u3_a") not in paths
