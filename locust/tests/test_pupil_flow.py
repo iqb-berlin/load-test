@@ -176,3 +176,96 @@ def test_early_failure_stops_background_loader(monkeypatch):
     assert len(client.calls) == calls_at_return
     paths = [(m, p) for m, p, _ in client.calls]
     assert ("GET", "/api/test/123/unit/U3/alias/u3_a") not in paths
+
+
+def test_slow_prelogin_http_does_not_inflate_login_lag(monkeypatch):
+    fake_now = [1000.0]
+    monkeypatch.setattr(pupil_flow.time, "time", lambda: fake_now[0])
+
+    def fake_sleep(s):
+        fake_now[0] += s
+
+    monkeypatch.setattr(pupil_flow.gevent, "sleep", fake_sleep)
+
+    class SlowPreloginClient(RecordingClient):
+        def request(self, method, path, **kwargs):
+            if path in ("/", "/api/system/config"):
+                fake_now[0] += 2.5
+            return super().request(method, path, **kwargs)
+
+    client = SlowPreloginClient()
+    user = SimpleNamespace(client=client, timeout=10)
+    row = {
+        "account": "lt_c001_p03", "password": "pw3", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "2.0", "user_seed": "7:lt_c001_p03",
+    }
+    scenario = {
+        "booklet_name": "BOOKLET.SAMPLE-1", "loading_mode": "LAZY",
+        "lock_test_on_termination": False, "retries": 0,
+        "exam_duration_s": 10, "response_interval_s": 5,
+    }
+    target = {"TARGET_WORKSPACE": "ws_1"}
+    manifest = {
+        "units": [
+            {"unit_id": "U1", "alias": "u1_a", "resources": [{"name": "u1.voud", "expected_bytes": 20}]},
+        ],
+    }
+
+    res = pupil_flow.run_pupil(user, row, scenario, target, manifest, start_epoch=1000.0)
+    assert res["status"] == "OK"
+    planned = float(res["planned_login_s"])
+    actual = float(res["actual_login_s"])
+    ready = float(res["ready_s"])
+    assert (actual - planned) < 0.05
+    assert (ready - planned) >= 5.0
+
+    paths = [(m, p) for m, p, _ in client.calls]
+    assert ("GET", "/") in paths
+    assert ("GET", "/index.html") not in paths
+
+
+def test_htm_resource_allows_html_while_voud_rejects_html(monkeypatch):
+    fake_now = [1000.0]
+    monkeypatch.setattr(pupil_flow.time, "time", lambda: fake_now[0])
+    monkeypatch.setattr(pupil_flow.gevent, "sleep", lambda s: fake_now.__setitem__(0, fake_now[0] + s))
+
+    html_body = b"<!DOCTYPE html><html><body>Sample unit</body></html>"
+
+    class HtmlResourceClient(RecordingClient):
+        def request(self, method, path, **kwargs):
+            if path.startswith("/fs/file/"):
+                self.calls.append((method, path, kwargs.get("json")))
+                return FakeResponse(200, html_body)
+            return super().request(method, path, **kwargs)
+
+    row = {
+        "account": "lt_c001_p04", "password": "pw4", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "0.0", "user_seed": "11:lt_c001_p04",
+    }
+    scenario = {
+        "booklet_name": "BOOKLET.SAMPLE-1", "loading_mode": "LAZY",
+        "lock_test_on_termination": False, "retries": 0,
+        "exam_duration_s": 10, "response_interval_s": 5,
+    }
+    target = {"TARGET_WORKSPACE": "ws_1"}
+
+    # .HTM resource starting with <!DOCTYPE html> passes validation
+    htm_manifest = {
+        "spa_assets": ["/"],
+        "units": [
+            {"unit_id": "U1", "alias": "u1_a", "resources": [{"name": "SAMPLE_UNITCONTENTS.HTM", "expected_bytes": len(html_body)}]},
+        ],
+    }
+    res_htm = pupil_flow.run_pupil(SimpleNamespace(client=HtmlResourceClient(), timeout=10), row, scenario, target, htm_manifest, start_epoch=1000.0)
+    assert res_htm["status"] == "OK"
+
+    # .voud resource starting with <!DOCTYPE html> still fails validation
+    voud_manifest = {
+        "spa_assets": ["/"],
+        "units": [
+            {"unit_id": "U1", "alias": "u1_a", "resources": [{"name": "unit1.voud", "expected_bytes": len(html_body)}]},
+        ],
+    }
+    res_voud = pupil_flow.run_pupil(SimpleNamespace(client=HtmlResourceClient(), timeout=10), row, scenario, target, voud_manifest, start_epoch=1000.0)
+    assert res_voud["status"] == "FAILED"
+    assert "resource download failed (unit1.voud)" in res_voud["fatal_error"]

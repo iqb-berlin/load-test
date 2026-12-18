@@ -163,7 +163,7 @@ def generate_manifest(args) -> None:
 
     manifest = {
         "booklet_name": booklet_name,
-        "spa_assets": ["/", "/index.html"],
+        "spa_assets": ["/"],
         "units": units,
     }
 

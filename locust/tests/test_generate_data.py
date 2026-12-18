@@ -103,6 +103,7 @@ def test_generate_manifest_extracts_units_and_resource_sizes(tmp_path):
 
     manifest = json.loads(out_json.read_text(encoding="utf-8"))
     assert manifest["booklet_name"] == "BOOKLET.SAMPLE-1"
+    assert manifest["spa_assets"] == ["/"]
     assert len(manifest["units"]) == 1
     u1 = manifest["units"][0]
     assert u1["unit_id"] == "UNIT.1"

@@ -46,7 +46,7 @@ def _load_unit(user, headers, group_token, workspace, test_id, unit, retries, se
 
     for res in unit.get("resources", []):
         fname = res["name"]
-        allow_html = fname.lower().endswith(".html")
+        allow_html = fname.lower().endswith((".html", ".htm"))
         validator = http_client.make_file_validator(
             expected_bytes=int(res.get("expected_bytes", 0)),
             allow_html=allow_html,
@@ -134,8 +134,10 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
     if wait_s > 0:
         gevent.sleep(wait_s)
 
+    result["actual_login_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
+
     # 1. App shell & system config
-    for spa_path in manifest.get("spa_assets", ["/", "/index.html"]):
+    for spa_path in manifest.get("spa_assets", ["/"]):
         resp, r = http_client.send_request(user, "GET", spa_path, name=f"GET {spa_path}", retries=retries, secrets=secrets)
         result["retries"] += r
         if resp is None:
@@ -148,7 +150,6 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
             return fail(f"Config fetch failed ({cfg_path})")
 
     # 2. Login (0 retries, matching Testcenter frontend)
-    result["actual_login_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
     resp, _ = http_client.send_request(
         user, "PUT", "/api/session/login", name="PUT /api/session/login",
         retries=0, json={"name": account, "password": password},
