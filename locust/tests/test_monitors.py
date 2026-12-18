@@ -14,6 +14,11 @@ from pathlib import Path
 import psutil
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import scheduler  # noqa: E402
 
 
 def _load_monitor_outbound():
@@ -199,3 +204,37 @@ def test_monitor_target_sigterm_stops_immediately_and_reaps_children(tmp_path):
     for p in psutil.process_iter(["cmdline"]):
         cmd = " ".join(p.info.get("cmdline") or [])
         assert str(mock_bin) not in cmd, f"Surviving mock docker process: {p.pid} {cmd}"
+
+
+def test_redact_schedule_csv_preserves_rows_and_scrubs_non_empty_passwords(tmp_path):
+    src = tmp_path / "work_schedule.csv"
+    dst = tmp_path / "results_schedule.csv"
+    with src.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=scheduler.SCHEDULE_FIELDS)
+        w.writeheader()
+        w.writerow({
+            "account": "lt_c001_p01", "password": "secret-pw-1", "role": "pupil",
+            "class_id": "c001", "planned_login_s": "1.234", "user_seed": "42:lt_c001_p01",
+        })
+        w.writerow({
+            "account": "lt_c001_p02", "password": "", "role": "pupil",
+            "class_id": "c001", "planned_login_s": "2.500", "user_seed": "42:lt_c001_p02",
+        })
+
+    scheduler.redact_schedule_csv(src, dst)
+
+    raw_dst = dst.read_text(encoding="utf-8")
+    assert "secret-pw-1" not in raw_dst
+
+    with dst.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    assert list(rows[0].keys()) == scheduler.SCHEDULE_FIELDS
+    assert rows[0] == {
+        "account": "lt_c001_p01", "password": "[REDACTED]", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "1.234", "user_seed": "42:lt_c001_p01",
+    }
+    assert rows[1] == {
+        "account": "lt_c001_p02", "password": "", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "2.500", "user_seed": "42:lt_c001_p02",
+    }

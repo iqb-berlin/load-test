@@ -85,6 +85,24 @@ def load_schedule(schedule_csv: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def redact_schedule_csv(src: Path, dst: Path) -> None:
+    """Copy schedule.csv replacing non-empty password values with [REDACTED]."""
+    with src.open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or SCHEDULE_FIELDS
+        rows = []
+        for row in reader:
+            if row.get("password"):
+                row["password"] = "[REDACTED]"
+            rows.append(row)
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with dst.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def _quit_if_active(runner) -> None:
     if runner.state not in ("stopping", "stopped", "cleanup"):
         runner.quit()
@@ -210,12 +228,19 @@ def main() -> None:
     parser.add_argument("--accounts", required=True, help="Path to accounts.csv")
     parser.add_argument("--scenario", required=True, help="Scenario name or JSON path")
     parser.add_argument("--out", required=True, help="Output schedule.csv path")
+    parser.add_argument("--redacted-out", default="", help="Optional path for password-redacted schedule.csv copy")
     parser.add_argument("--include-warmup", action="store_true", help="Include warmup class accounts")
     args = parser.parse_args()
 
     scenario = config_loader.load_scenario(args.scenario)
-    rows = generate_schedule(Path(args.accounts), scenario, Path(args.out), include_warmup=args.include_warmup)
-    print(f"Wrote {args.out} ({len(rows)} scheduled users)")
+    out_path = Path(args.out)
+    rows = generate_schedule(Path(args.accounts), scenario, out_path, include_warmup=args.include_warmup)
+    if args.redacted_out:
+        redacted_path = Path(args.redacted_out)
+        redact_schedule_csv(out_path, redacted_path)
+        print(f"Wrote {redacted_path} ({len(rows)} scheduled users, passwords redacted)")
+    else:
+        print(f"Wrote {out_path} ({len(rows)} scheduled users)")
 
 
 if __name__ == "__main__":

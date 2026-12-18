@@ -111,6 +111,7 @@ Open `locust/results/<timestamp>_<scenario>_<label>/`:
 - **`summary.md` / `summary.html` / `summary.pdf`** — start here for the **`PASS` / `FAIL` / `INVALID`** verdict, HTTP endpoint latency/RPS table, DB answer integrity (in `exam` runs), and peak CPU/RAM/PIDs per container.
 - **`report.html`** — Locust's interactive endpoint latency & RPS charts.
 - **`run.log`** — full terminal and Locust output captured during the run (`run.sh` also exits with `0 = PASS`, `1 = FAIL`, `2 = INVALID`).
+- **`target_host.csv`** — host-level CPU, RAM, swap, Postgres, and network telemetry. Note that `tcp_estab` is collected via `ss -s` in the host network namespace (e.g., SSH sessions) and does **not** count NATed HTTPS connections terminated inside the `traefik` Docker container network namespace.
 
 ### Quick Bottleneck Guide
 | What You See in `summary.md` | Likely Cause |

@@ -197,13 +197,19 @@ with open('$RUN_DIR/manifest.json', 'w', encoding='utf-8') as f:
     json.dump(manifest, f, indent=2)
 "
 
-# 4. Generate schedule.csv for exam scenarios.
-SCHEDULE_CSV=""
+# 4. Generate schedule.csv for exam scenarios (live file in /tmp, redacted copy in results).
+WORK_SCHEDULE_CSV=""
 if [[ "$SCENARIO_MODE" == "exam" ]]; then
   ACCOUNTS_PATH="$TARGET_ACCOUNTS_CSV"
   [[ "$ACCOUNTS_PATH" != /* ]] && ACCOUNTS_PATH="$LOCUST_DIR/$ACCOUNTS_PATH"
-  SCHEDULE_CSV="$RUN_DIR/schedule.csv"
-  "$PYTHON" "$LOCUST_DIR/src/scheduler.py" --accounts "$ACCOUNTS_PATH" --scenario "$SCENARIO" --out "$SCHEDULE_CSV"
+  WORK_SCHEDULE_CSV="$(mktemp /tmp/tc_schedule_XXXXXX.csv)"
+  chmod 600 "$WORK_SCHEDULE_CSV"
+  trap 'rm -f "${WORK_SCHEDULE_CSV:-}"' EXIT INT TERM
+  "$PYTHON" "$LOCUST_DIR/src/scheduler.py" \
+    --accounts "$ACCOUNTS_PATH" \
+    --scenario "$SCENARIO" \
+    --out "$WORK_SCHEDULE_CSV" \
+    --redacted-out "$RUN_DIR/schedule.csv"
 fi
 
 # 5. Start outbound & target monitors with guaranteed trap cleanup.
@@ -219,6 +225,10 @@ scp_copy() {
 
 cleanup() {
   trap - EXIT INT TERM
+  if [[ -n "${WORK_SCHEDULE_CSV:-}" ]]; then
+    rm -f "$WORK_SCHEDULE_CSV"
+    WORK_SCHEDULE_CSV=""
+  fi
   if [[ -n "$OUTBOUND_MON_PID" ]]; then
     kill "$OUTBOUND_MON_PID" 2>/dev/null || true
     wait "$OUTBOUND_MON_PID" 2>/dev/null || true
@@ -293,7 +303,7 @@ else
   fi
   START_EPOCH=$(( $(date +%s) + START_DELAY ))
   "$LOCUST" -f "$LOCUST_DIR/src/exam_mode_entry.py" \
-    --schedule "$SCHEDULE_CSV" \
+    --schedule "$WORK_SCHEDULE_CSV" \
     --start-epoch "$START_EPOCH" \
     --run-dir "$RUN_DIR" \
     "${LOCUST_ARGS[@]}" || true
