@@ -13,6 +13,9 @@ mkdir -p "$OUT_DIR"
 HOST_CSV="$OUT_DIR/target_host.csv"
 DOCKER_CSV="$OUT_DIR/target_docker.csv"
 DOCKER_PID=""
+AWK_PID=""
+SLEEP_PID=""
+DOCKER_FIFO=""
 
 dump_container_health() {
   local dest="$1"
@@ -24,11 +27,24 @@ dump_container_health() {
 
 cleanup() {
   trap - EXIT INT TERM
+  if [[ -n "$SLEEP_PID" ]]; then
+    kill "$SLEEP_PID" 2>/dev/null || true
+    wait "$SLEEP_PID" 2>/dev/null || true
+  fi
   if [[ -n "$DOCKER_PID" ]]; then
     kill "$DOCKER_PID" 2>/dev/null || true
     wait "$DOCKER_PID" 2>/dev/null || true
   fi
+  if [[ -n "$AWK_PID" ]]; then
+    kill "$AWK_PID" 2>/dev/null || true
+    wait "$AWK_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$DOCKER_FIFO" ]]; then
+    rm -f "$DOCKER_FIFO"
+  fi
   dump_container_health "$OUT_DIR/target_health_post.csv"
+  touch "$OUT_DIR/.done"
+  exit 0
 }
 trap cleanup EXIT INT TERM
 
@@ -37,25 +53,27 @@ dump_container_health "$OUT_DIR/target_health_pre.csv"
 # 1. Streaming docker stats in background (avoids expensive --no-stream polling).
 echo "utc,container,cpu_pct,mem_usage,mem_pct,net_io,block_io,pids" > "$DOCKER_CSV"
 if command -v docker >/dev/null 2>&1; then
-  (
-    docker stats --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.MemPerc}},{{.NetIO}},{{.BlockIO}},{{.PIDs}}' 2>/dev/null \
-      | awk -v interval="$INTERVAL" '
-          {
-            gsub(/\r|\033\[[0-9;]*[a-zA-Z]/, "", $0)
-            sub(/[ \t]+$/, "", $0)
-            if ($0 == "" || index($0, ",") == 0) next
-            split($0, f, ",")
-            name = f[1]
-            now = systime()
-            if (now - last[name] >= interval) {
-              last[name] = now
-              ts = strftime("%Y-%m-%dT%H:%M:%SZ", now, 1)
-              print ts "," $0
-              fflush()
-            }
-          }
-        ' >> "$DOCKER_CSV"
-  ) &
+  DOCKER_FIFO="$OUT_DIR/.docker_fifo"
+  rm -f "$DOCKER_FIFO"
+  mkfifo "$DOCKER_FIFO"
+  awk -v interval="$INTERVAL" '
+    {
+      gsub(/\r|\033\[[0-9;]*[a-zA-Z]/, "", $0)
+      sub(/[ \t]+$/, "", $0)
+      if ($0 == "" || index($0, ",") == 0) next
+      split($0, f, ",")
+      name = f[1]
+      now = systime()
+      if (now - last[name] >= interval) {
+        last[name] = now
+        ts = strftime("%Y-%m-%dT%H:%M:%SZ", now, 1)
+        print ts "," $0
+        fflush()
+      }
+    }
+  ' < "$DOCKER_FIFO" >> "$DOCKER_CSV" &
+  AWK_PID=$!
+  docker stats --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.MemPerc}},{{.NetIO}},{{.BlockIO}},{{.PIDs}}' > "$DOCKER_FIFO" 2>/dev/null &
   DOCKER_PID=$!
 fi
 
@@ -92,7 +110,10 @@ if [[ -n "$COMPOSE_DIR" && -d "$COMPOSE_DIR" ]]; then
 fi
 
 while true; do
-  sleep "$INTERVAL"
+  sleep "$INTERVAL" &
+  SLEEP_PID=$!
+  wait "$SLEEP_PID" 2>/dev/null || true
+  SLEEP_PID=""
 
   now_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   curr_cpu=($(read_cpu))

@@ -204,6 +204,8 @@ fi
 OUTBOUND_MON_PID=""
 TARGET_MON_PID=""
 REMOTE_MON_DIR="/tmp/tc_mon_${RUN_ID}"
+REMOTE_MON_SCRIPT="/tmp/monitor_target_${RUN_ID}.sh"
+REMOTE_MON_PATTERN="[${REMOTE_MON_SCRIPT:0:1}]${REMOTE_MON_SCRIPT:1}"
 
 scp_copy() {
   scp -q -o BatchMode=yes "$@" 2>/dev/null || scp -O -q -o BatchMode=yes "$@"
@@ -214,15 +216,33 @@ cleanup() {
   if [[ -n "$OUTBOUND_MON_PID" ]]; then
     kill "$OUTBOUND_MON_PID" 2>/dev/null || true
     wait "$OUTBOUND_MON_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$TARGET_MON_PID" ]]; then
-    kill "$TARGET_MON_PID" 2>/dev/null || true
-    wait "$TARGET_MON_PID" 2>/dev/null || true
+    OUTBOUND_MON_PID=""
   fi
   if [[ "$LOCAL_TARGET" -eq 0 && -n "$SSH_DEST" ]]; then
-    ssh -o BatchMode=yes "$SSH_DEST" "pkill -f 'monitor_target.sh $REMOTE_MON_DIR' 2>/dev/null || true" 2>/dev/null || true
+    ssh -o BatchMode=yes "$SSH_DEST" "
+      pkill -u \"\$USER\" -TERM -f '$REMOTE_MON_PATTERN' 2>/dev/null || true
+      for _ in \$(seq 1 50); do
+        [[ -f '$REMOTE_MON_DIR/.done' ]] && break
+        pgrep -u \"\$USER\" -f '$REMOTE_MON_PATTERN' >/dev/null 2>&1 || break
+        sleep 0.2
+      done
+    " 2>/dev/null || true
+    if [[ -n "$TARGET_MON_PID" ]]; then
+      kill "$TARGET_MON_PID" 2>/dev/null || true
+      wait "$TARGET_MON_PID" 2>/dev/null || true
+      TARGET_MON_PID=""
+    fi
     scp_copy "$SSH_DEST:$REMOTE_MON_DIR/*" "$RUN_DIR/" 2>/dev/null || true
-    ssh -o BatchMode=yes "$SSH_DEST" "rm -rf '$REMOTE_MON_DIR'" 2>/dev/null || true
+    ssh -o BatchMode=yes "$SSH_DEST" "rm -rf '$REMOTE_MON_DIR' '$REMOTE_MON_SCRIPT'" 2>/dev/null || true
+  else
+    if [[ -n "$TARGET_MON_PID" ]]; then
+      kill "$TARGET_MON_PID" 2>/dev/null || true
+      wait "$TARGET_MON_PID" 2>/dev/null || true
+      TARGET_MON_PID=""
+    fi
+    if [[ "$LOCAL_TARGET" -eq 1 ]]; then
+      rm -f "$RUN_DIR/.done" "$RUN_DIR/.docker_fifo"
+    fi
   fi
 }
 trap cleanup EXIT INT TERM
@@ -234,9 +254,9 @@ if [[ "$LOCAL_TARGET" -eq 1 ]]; then
   "$SCRIPT_DIR/monitor_target.sh" "$RUN_DIR" "$TARGET_COMPOSE_DIR" 5 "$TARGET_DB_USER" "$TARGET_DB_NAME" &
   TARGET_MON_PID=$!
 elif [[ -n "$SSH_DEST" ]]; then
-  scp_copy "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:/tmp/monitor_target.sh"
+  scp_copy "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:$REMOTE_MON_SCRIPT"
   ssh -o BatchMode=yes "$SSH_DEST" \
-    "chmod +x /tmp/monitor_target.sh && /tmp/monitor_target.sh '$REMOTE_MON_DIR' '$TARGET_COMPOSE_DIR' 5 '$TARGET_DB_USER' '$TARGET_DB_NAME'" &
+    "chmod +x '$REMOTE_MON_SCRIPT' && '$REMOTE_MON_SCRIPT' '$REMOTE_MON_DIR' '$TARGET_COMPOSE_DIR' 5 '$TARGET_DB_USER' '$TARGET_DB_NAME'" &
   TARGET_MON_PID=$!
 fi
 
