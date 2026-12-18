@@ -108,8 +108,9 @@ From the load machine inside `locust/`:
 ## 4. Reading the Results
 
 Open `locust/results/<timestamp>_<scenario>_<label>/`:
-- **`summary.md` / `summary.html` / `summary.pdf`** — start here for the **`PASS` / `FAIL` / `INVALID`** verdict, key latencies, DB answer integrity, and peak CPU/RAM/PIDs per container.
+- **`summary.md` / `summary.html` / `summary.pdf`** — start here for the **`PASS` / `FAIL` / `INVALID`** verdict, HTTP endpoint latency/RPS table, DB answer integrity (in `exam` runs), and peak CPU/RAM/PIDs per container.
 - **`report.html`** — Locust's interactive endpoint latency & RPS charts.
+- **`run.log`** — full terminal and Locust output captured during the run (`run.sh` also exits with `0 = PASS`, `1 = FAIL`, `2 = INVALID`).
 
 ### Quick Bottleneck Guide
 | What You See in `summary.md` | Likely Cause |

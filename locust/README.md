@@ -84,7 +84,7 @@ cd locust
 ./scripts/run.sh smoke local-check --local      # Testcenter running locally
 ./scripts/run.sh probe baseline                 # 2-minute /health + /api/version probe
 ```
-Results are saved to `locust/results/<timestamp>_<scenario>_<label>/`.
+Results (including full terminal output in `run.log`) are saved to `locust/results/<timestamp>_<scenario>_<label>/`. `run.sh` exits with `summarize.py`'s verdict code (`0 = PASS`, `1 = FAIL`, `2 = INVALID`).
 
 ### Manual / Individual Commands
 
@@ -136,7 +136,7 @@ Run on the target Testcenter host (or via SSH) during a test:
 ```bash
 ./scripts/monitor_target.sh /tmp/tc_mon /opt/testcenter 5 iqb_tba_db_user iqb_tba_testcenter
 ```
-Writes `target_host.csv`, `target_docker.csv`, and `target_health_{pre,post}.csv`.
+Writes `target_host.csv`, `target_docker.csv`, and `target_health_{pre,post}.csv`. If Redis requires authentication, `monitor_target.sh` automatically reads `REDIS_PASSWORD` from `<compose_dir>/.env` or `.env.prod` when readable by the SSH user (otherwise Redis metrics fall back to `0`).
 
 ### D. Post-Run Answer Integrity Check (`scripts/check_integrity.py`)
 
