@@ -71,3 +71,92 @@ def test_summarize_pass_fail_and_invalid_exit_codes(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d_inv)], check=False)
     assert r.returncode == 2
     assert json.loads((d_inv / "summary.json").read_text(encoding="utf-8"))["verdict"] == "INVALID"
+
+
+def _make_probe_run_dir(run_dir: Path, *, failures: int = 0, requests: int = 100) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "manifest.json").write_text(
+        json.dumps({"run_id": "probe_test", "scenario": {"name": "probe", "mode": "probe", "users": 10, "duration_s": 10}}),
+        encoding="utf-8",
+    )
+    with (run_dir / "locust_stats.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["Name", "Request Count", "Failure Count", "Requests/s", "50%", "95%", "99%", "Max Response Time"])
+        w.writeheader()
+        if requests > 0:
+            half = requests // 2
+            rem = requests - half
+            w.writerow({"Name": "GET /health", "Request Count": str(half), "Failure Count": "0", "Requests/s": "5.0", "50%": "10", "95%": "20", "99%": "25", "Max Response Time": "30"})
+            w.writerow({"Name": "GET /api/version", "Request Count": str(rem), "Failure Count": str(failures), "Requests/s": "5.0", "50%": "12", "95%": "22", "99%": "28", "Max Response Time": "35"})
+            w.writerow({"Name": "Aggregated", "Request Count": str(requests), "Failure Count": str(failures), "Requests/s": "10.0", "50%": "11", "95%": "21", "99%": "27", "Max Response Time": "35"})
+    with (run_dir / "outbound_metrics.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["utc", "cpu_pct"])
+        w.writeheader()
+        w.writerow({"utc": "2026-12-18T11:00:00Z", "cpu_pct": "12.0"})
+    with (run_dir / "target_host.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["utc", "cpu_user_pct", "cpu_sys_pct", "cpu_iowait_pct", "cpu_steal_pct", "mem_used_mb", "mem_total_mb", "swap_used_mb", "pg_total"])
+        w.writeheader()
+        w.writerow({"utc": "2026-12-18T11:00:00Z", "cpu_user_pct": "2.0", "cpu_sys_pct": "1.0", "cpu_iowait_pct": "0.1", "cpu_steal_pct": "0.0", "mem_used_mb": "1300", "mem_total_mb": "32000", "swap_used_mb": "0", "pg_total": "9"})
+
+
+def test_summarize_probe_pass_renders_http_and_probe_cards(tmp_path):
+    d = tmp_path / "probe_pass"
+    _make_probe_run_dir(d, failures=0, requests=100)
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 0
+
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "PASS"
+    assert summary["mode"] == "probe"
+
+    md = (d / "summary.md").read_text(encoding="utf-8")
+    assert "## HTTP Endpoint Summary" in md
+    assert "GET /health" in md
+    assert "GET /api/version" in md
+    assert "Aggregated" in md
+
+    html_text = (d / "summary.html").read_text(encoding="utf-8")
+    assert "HTTP Endpoint Summary" in html_text
+    assert "Total Requests" in html_text
+    assert "All probe reachability, latency, and stability checks passed." in html_text
+    assert "Simulated Pupils" not in html_text
+    assert "Answers Saved in DB" not in html_text
+
+    assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
+
+
+def test_summarize_probe_http_failures_fail(tmp_path):
+    d = tmp_path / "probe_fail_http"
+    _make_probe_run_dir(d, failures=3, requests=100)
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 1
+
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "FAIL"
+    assert any("HTTP failures" in reason for reason in summary["fail_reasons"])
+
+
+def test_summarize_probe_zero_requests_fails(tmp_path):
+    d = tmp_path / "probe_zero"
+    _make_probe_run_dir(d, failures=0, requests=0)
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 1
+
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "FAIL"
+    assert any("0 HTTP requests" in reason for reason in summary["fail_reasons"])
+
+
+def test_summarize_flags_incomplete_health_when_post_missing(tmp_path):
+    d = tmp_path / "probe_incomplete_health"
+    _make_probe_run_dir(d, failures=0, requests=100)
+    (d / "target_health_pre.csv").write_text("testcenter-backend-1,0,false,running\n", encoding="utf-8")
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 0
+
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["target_health"]["incomplete"] is True
+
+    md = (d / "summary.md").read_text(encoding="utf-8")
+    assert "incomplete" in md.lower()
+    assert "target_health_post.csv" in md
