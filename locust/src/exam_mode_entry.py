@@ -105,24 +105,27 @@ class ScheduledUser(FastHttpUser):
         if row is None:
             raise StopUser()
 
-        if self.environment.manifest is None:
-            # Dry-run mode (used by scheduler unit test without a live server).
-            _write_pupil_row(self.environment.run_dir, {
-                "account": row["account"], "role": row.get("role", "pupil"),
-                "class_id": row["class_id"], "planned_login_s": row["planned_login_s"],
-                "actual_login_s": "", "ready_s": "", "finish_s": "", "status": "DRY_RUN",
-                "retries": 0, "fatal_error": "", "missed_actions": 0,
-                "last_unit": "", "last_edit_seq": 0, "last_answer_hash": "",
-            })
-            raise StopUser()
+        try:
+            if self.environment.manifest is None:
+                # Dry-run mode (used by scheduler unit test without a live server).
+                _write_pupil_row(self.environment.run_dir, {
+                    "account": row["account"], "role": row.get("role", "pupil"),
+                    "class_id": row["class_id"], "planned_login_s": row["planned_login_s"],
+                    "actual_login_s": "", "ready_s": "", "finish_s": "", "status": "DRY_RUN",
+                    "retries": 0, "fatal_error": "", "missed_actions": 0,
+                    "last_unit": "", "last_edit_seq": 0, "last_answer_hash": "",
+                })
+            else:
+                result = pupil_flow.run_pupil(
+                    self,
+                    row,
+                    self.environment.scenario,
+                    self.environment.target,
+                    self.environment.manifest,
+                    self.environment.start_epoch,
+                )
+                _write_pupil_row(self.environment.run_dir, result)
+        finally:
+            scheduler.mark_user_finished(self.environment)
 
-        result = pupil_flow.run_pupil(
-            self,
-            row,
-            self.environment.scenario,
-            self.environment.target,
-            self.environment.manifest,
-            self.environment.start_epoch,
-        )
-        _write_pupil_row(self.environment.run_dir, result)
         raise StopUser()

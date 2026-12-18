@@ -9,6 +9,7 @@ import random
 import sys
 from pathlib import Path
 
+import gevent
 import gevent.event
 from locust import events
 from locust.runners import LocalRunner, MasterRunner, WorkerRunner
@@ -84,30 +85,44 @@ def load_schedule(schedule_csv: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def _quit_if_active(runner) -> None:
+    if runner.state not in ("stopping", "stopped", "cleanup"):
+        runner.quit()
+
+
 def setup_dispatcher(environment, schedule_path: Path) -> None:
     """Attach account-slicing hooks to LocalRunner, MasterRunner, or WorkerRunner."""
     runner = environment.runner
     environment.user_queue = deque()
     environment.slice_ready = gevent.event.Event()
     environment._slice_requested = False
+    environment._scheduled_total = 0
+    environment._scheduled_done = 0
+    environment._quit_scheduled = False
 
     if isinstance(runner, LocalRunner):
         def reload_local(environment, **_kwargs):
             rows = load_schedule(schedule_path)
             environment.user_queue.clear()
             environment.user_queue.extend(rows)
+            environment._scheduled_total = len(rows)
+            environment._scheduled_done = 0
+            environment._quit_scheduled = False
             environment.slice_ready.set()
             logger.info("LocalRunner loaded %d scheduled accounts", len(rows))
 
-        reload_local(environment)
         environment.events.test_start.add_listener(reload_local)
 
     elif isinstance(runner, MasterRunner):
-        master_queue = deque(load_schedule(schedule_path))
+        master_queue = deque()
+        master_state = {"total": 0, "done": 0, "quit_scheduled": False}
 
         def reload_master(environment, **_kwargs):
             master_queue.clear()
             master_queue.extend(load_schedule(schedule_path))
+            master_state["total"] = len(master_queue)
+            master_state["done"] = 0
+            master_state["quit_scheduled"] = False
             logger.info("MasterRunner loaded %d scheduled accounts", len(master_queue))
 
         environment.events.test_start.add_listener(reload_master)
@@ -118,7 +133,20 @@ def setup_dispatcher(environment, schedule_path: Path) -> None:
             runner.send_message("assign_slice", {"rows": chunk}, client_id=msg.node_id)
             logger.info("Master assigned %d accounts to worker %s (%d left)", len(chunk), msg.node_id, len(master_queue))
 
+        def on_pupil_done(environment, msg, **_kwargs):
+            master_state["done"] += int(msg.data.get("count", 1))
+            if (
+                master_state["total"] > 0
+                and master_state["done"] >= master_state["total"]
+                and not master_state["quit_scheduled"]
+                and runner.state not in ("stopping", "stopped", "cleanup")
+            ):
+                master_state["quit_scheduled"] = True
+                logger.info("All %d scheduled users finished; stopping runner", master_state["total"])
+                gevent.spawn_later(1.0, _quit_if_active, runner)
+
         runner.register_message("request_slice", on_request_slice)
+        runner.register_message("pupil_done", on_pupil_done)
 
     elif isinstance(runner, WorkerRunner):
         def reset_worker(environment, **_kwargs):
@@ -135,6 +163,29 @@ def setup_dispatcher(environment, schedule_path: Path) -> None:
             logger.info("Worker received %d accounts", len(rows))
 
         runner.register_message("assign_slice", on_assign_slice)
+
+
+def mark_user_finished(environment) -> None:
+    """Record completion of one scheduled user and stop runner once all finish."""
+    runner = environment.runner
+    if isinstance(runner, LocalRunner):
+        environment._scheduled_done = getattr(environment, "_scheduled_done", 0) + 1
+        total = getattr(environment, "_scheduled_total", 0)
+        if (
+            total > 0
+            and environment._scheduled_done >= total
+            and not getattr(environment, "_quit_scheduled", False)
+            and runner.state not in ("stopping", "stopped", "cleanup")
+        ):
+            environment._quit_scheduled = True
+            logger.info("All %d scheduled users finished; stopping runner", total)
+            gevent.spawn_later(0.5, _quit_if_active, runner)
+    elif isinstance(runner, WorkerRunner):
+        if runner.state not in ("stopping", "stopped", "cleanup"):
+            try:
+                runner.send_message("pupil_done", {"count": 1})
+            except Exception as exc:
+                logger.debug("Ignoring pupil_done send error during shutdown: %s", exc)
 
 
 def claim_account(environment, timeout_s: float = 15.0) -> dict | None:

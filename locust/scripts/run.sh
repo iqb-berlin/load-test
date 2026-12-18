@@ -286,7 +286,11 @@ fi
 if [[ "$SCENARIO_MODE" == "probe" ]]; then
   "$LOCUST" -f "$LOCUST_DIR/src/probe_mode_entry.py" "${LOCUST_ARGS[@]}" || true
 else
-  START_EPOCH=$(( $(date +%s) + 15 ))
+  START_DELAY=15
+  if [[ "$PROCESSES" -eq 1 && "$TOTAL_USERS" -le 100 ]]; then
+    START_DELAY=5
+  fi
+  START_EPOCH=$(( $(date +%s) + START_DELAY ))
   "$LOCUST" -f "$LOCUST_DIR/src/exam_mode_entry.py" \
     --schedule "$SCHEDULE_CSV" \
     --start-epoch "$START_EPOCH" \
