@@ -19,6 +19,8 @@ import config_loader  # noqa: E402
 
 def load_pupils(pupils_path: Path) -> list[dict]:
     """Load merged pupils.csv or all pupils_*.csv files inside a directory."""
+    if not pupils_path.exists():
+        return []
     if pupils_path.is_dir():
         files = sorted(pupils_path.glob("pupils_*.csv"))
         if not files and (pupils_path / "pupils.csv").is_file():
@@ -45,12 +47,11 @@ def select_sample(ok_rows: list[dict], sample_size: int) -> list[dict]:
 def build_sql(accounts: list[str]) -> str:
     quoted = ",".join("'" + a.replace("'", "''") + "'" for a in accounts)
     return (
-        "SELECT l.name, u.name, ud.content, ud.ts "
+        "SELECT l.name, ud.unit_name, ud.content, ud.ts "
         "FROM unit_data ud "
-        "JOIN units u ON u.id = ud.unit_id "
-        "JOIN tests t ON t.id = u.booklet_id "
+        "JOIN tests t ON t.id = ud.test_id "
         "JOIN person_sessions ps ON ps.id = t.person_id "
-        "JOIN login_sessions l ON l.id = ps.login_id "
+        "JOIN login_sessions l ON l.id = ps.login_sessions_id "
         f"WHERE ud.part_id = 'answers' AND l.name IN ({quoted});"
     )
 
@@ -62,8 +63,15 @@ def fetch_db_rows_via_psql(target: dict, sql: str, local: bool = False) -> list[
 
     remote_cmd = (
         f"cd {shlex.quote(compose_dir)} && "
-        f"docker compose exec -T db psql -U {shlex.quote(db_user)} -d {shlex.quote(db_name)} "
-        f"-t -A -F '\t' -c {shlex.quote(sql)}"
+        f"if [ ! -r .env ] && [ -r .env.prod ]; then "
+        f"docker compose --env-file .env.prod exec -T db psql "
+        f"-U {shlex.quote(db_user)} -d {shlex.quote(db_name)} "
+        f"-t -A -F {shlex.quote(chr(9))} -c {shlex.quote(sql)}; "
+        f"else "
+        f"docker compose exec -T db psql "
+        f"-U {shlex.quote(db_user)} -d {shlex.quote(db_name)} "
+        f"-t -A -F {shlex.quote(chr(9))} -c {shlex.quote(sql)}; "
+        f"fi"
     )
 
     if local:
@@ -72,9 +80,9 @@ def fetch_db_rows_via_psql(target: dict, sql: str, local: bool = False) -> list[
         ssh_host = target.get("TARGET_SSH_HOST", "")
         ssh_user = target.get("TARGET_SSH_USER", "")
         if not ssh_host:
-            raise SystemExit("TARGET_SSH_HOST is required unless --local or --db-tsv is used.")
+            raise ValueError("TARGET_SSH_HOST is required unless --local or --db-tsv is used.")
         dest = f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host
-        cmd = ["ssh", "-o", "BatchMode=yes", dest, remote_cmd]
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", dest, remote_cmd]
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
     return parse_tsv_lines(proc.stdout.splitlines())
@@ -137,7 +145,7 @@ def verify_answers(sample: list[dict], db_rows: list[tuple[str, str, str, str]])
     }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Verify final pupil answers landed in Postgres.")
     parser.add_argument("--pupils", required=True, help="Path to merged pupils.csv or run dir with pupils_*.csv")
     parser.add_argument("--target-env", default="", help="Path to target.env (for SSH/DB settings)")
@@ -145,7 +153,7 @@ def main() -> None:
     parser.add_argument("--sample-size", type=int, default=200, help="Max pupils to verify (default: 200)")
     parser.add_argument("--local", action="store_true", help="Run docker compose exec locally instead of via SSH")
     parser.add_argument("--db-tsv", default="", help="Optional offline TSV file (for testing without Postgres)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     all_pupils = load_pupils(Path(args.pupils))
     ok_with_answers = [
@@ -161,16 +169,29 @@ def main() -> None:
             "pass": False, "errors": ["No completed pupils with saved answers found."],
         }
     else:
-        if args.db_tsv:
-            db_rows = parse_tsv_lines(Path(args.db_tsv).read_text(encoding="utf-8").splitlines())
-        else:
-            target = config_loader.load_env(args.target_env)
-            sql = build_sql([r["account"] for r in sample])
-            db_rows = fetch_db_rows_via_psql(target, sql, local=args.local)
+        try:
+            if args.db_tsv:
+                db_rows = parse_tsv_lines(Path(args.db_tsv).read_text(encoding="utf-8").splitlines())
+            else:
+                target = config_loader.load_env(args.target_env)
+                sql = build_sql([r["account"] for r in sample])
+                db_rows = fetch_db_rows_via_psql(target, sql, local=args.local)
 
-        report = verify_answers(sample, db_rows)
-        report["total_pupils"] = len(all_pupils)
-        report["total_ok_with_answers"] = len(ok_with_answers)
+            report = verify_answers(sample, db_rows)
+            report["total_pupils"] = len(all_pupils)
+            report["total_ok_with_answers"] = len(ok_with_answers)
+        except Exception as exc:
+            if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                err_msg = exc.stderr.strip()[:300]
+            else:
+                err_msg = str(exc).strip()[:300]
+            report = {
+                "total_pupils": len(all_pupils),
+                "total_ok_with_answers": len(ok_with_answers),
+                "checked": 0, "matched": 0, "missing": 0, "mismatched": 0,
+                "pass": False,
+                "errors": [f"Integrity DB query failed: {err_msg}"],
+            }
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
