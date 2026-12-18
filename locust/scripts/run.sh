@@ -117,7 +117,7 @@ import subprocess, sys, time
 
 p = subprocess.Popen(
     [
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", sys.argv[1],
+        "ssh", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", sys.argv[1],
         "echo __READY__; while IFS= read -r _; do date -u +%s%3N; done",
     ],
     stdin=subprocess.PIPE,
@@ -171,6 +171,11 @@ RUN_ID="$(date -u +%Y%m%d_%H%M%S)_${SCENARIO_NAME}_${LABEL}"
 RUN_DIR="$LOCUST_DIR/results/$RUN_ID"
 mkdir -p "$RUN_DIR"
 
+TEE_PID=""
+exec 3>&1 4>&2
+exec > >(tee -a "$RUN_DIR/run.log") 2>&1
+TEE_PID=$!
+
 GIT_SHA="$(git -C "$LOCUST_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 "$PYTHON" -c "
 import json, os, platform, sys
@@ -208,7 +213,7 @@ REMOTE_MON_SCRIPT="/tmp/monitor_target_${RUN_ID}.sh"
 REMOTE_MON_PATTERN="[${REMOTE_MON_SCRIPT:0:1}]${REMOTE_MON_SCRIPT:1}"
 
 scp_copy() {
-  scp -q -o BatchMode=yes "$@" 2>/dev/null || scp -O -q -o BatchMode=yes "$@"
+  scp -q -o BatchMode=yes -o LogLevel=ERROR "$@" 2>/dev/null || scp -O -q -o BatchMode=yes -o LogLevel=ERROR "$@"
 }
 
 cleanup() {
@@ -219,7 +224,7 @@ cleanup() {
     OUTBOUND_MON_PID=""
   fi
   if [[ "$LOCAL_TARGET" -eq 0 && -n "$SSH_DEST" ]]; then
-    ssh -o BatchMode=yes "$SSH_DEST" "
+    ssh -o BatchMode=yes -o LogLevel=ERROR "$SSH_DEST" "
       pkill -u \"\$USER\" -TERM -f '$REMOTE_MON_PATTERN' 2>/dev/null || true
       for _ in \$(seq 1 50); do
         [[ -f '$REMOTE_MON_DIR/.done' ]] && break
@@ -233,7 +238,7 @@ cleanup() {
       TARGET_MON_PID=""
     fi
     scp_copy "$SSH_DEST:$REMOTE_MON_DIR/*" "$RUN_DIR/" 2>/dev/null || true
-    ssh -o BatchMode=yes "$SSH_DEST" "rm -rf '$REMOTE_MON_DIR' '$REMOTE_MON_SCRIPT'" 2>/dev/null || true
+    ssh -o BatchMode=yes -o LogLevel=ERROR "$SSH_DEST" "rm -rf '$REMOTE_MON_DIR' '$REMOTE_MON_SCRIPT'" 2>/dev/null || true
   else
     if [[ -n "$TARGET_MON_PID" ]]; then
       kill "$TARGET_MON_PID" 2>/dev/null || true
@@ -255,12 +260,14 @@ if [[ "$LOCAL_TARGET" -eq 1 ]]; then
   TARGET_MON_PID=$!
 elif [[ -n "$SSH_DEST" ]]; then
   scp_copy "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:$REMOTE_MON_SCRIPT"
-  ssh -o BatchMode=yes "$SSH_DEST" \
+  ssh -o BatchMode=yes -o LogLevel=ERROR "$SSH_DEST" \
     "chmod +x '$REMOTE_MON_SCRIPT' && '$REMOTE_MON_SCRIPT' '$REMOTE_MON_DIR' '$TARGET_COMPOSE_DIR' 5 '$TARGET_DB_USER' '$TARGET_DB_NAME'" &
   TARGET_MON_PID=$!
 fi
 
 # 6. Run Locust headless.
+SPAWN_RATE=$(( TOTAL_USERS < 500 ? TOTAL_USERS : 500 ))
+(( SPAWN_RATE < 1 )) && SPAWN_RATE=1
 LOCUST_ARGS=(
   --scenario "$SCENARIO"
   --target-env "$TARGET_ENV"
@@ -269,7 +276,7 @@ LOCUST_ARGS=(
   --csv-full-history
   --html "$RUN_DIR/report.html"
   -u "$TOTAL_USERS"
-  -r 500
+  -r "$SPAWN_RATE"
   -t "${RUN_TIME_S}s"
 )
 if [[ "$PROCESSES" -ne 1 ]]; then
@@ -315,8 +322,14 @@ if files:
   fi
 fi
 
+SUMMARY_EXIT=0
 if [[ -x "$SCRIPT_DIR/summarize.py" ]]; then
-  "$PYTHON" "$SCRIPT_DIR/summarize.py" --run-dir "$RUN_DIR" || true
+  "$PYTHON" "$SCRIPT_DIR/summarize.py" --run-dir "$RUN_DIR" || SUMMARY_EXIT=$?
 fi
 
 echo "Run complete: $RUN_DIR"
+exec 1>&3 2>&4 3>&- 4>&-
+if [[ -n "$TEE_PID" ]]; then
+  wait "$TEE_PID" 2>/dev/null || true
+fi
+exit "$SUMMARY_EXIT"
