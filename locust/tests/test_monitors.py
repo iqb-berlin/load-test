@@ -1,6 +1,7 @@
 """Tests for locust/scripts/monitor_outbound.py and monitor_target.sh (V1.6)."""
 
 import csv
+import importlib.util
 import os
 import re
 import signal
@@ -13,6 +14,14 @@ from pathlib import Path
 import psutil
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def _load_monitor_outbound():
+    spec = importlib.util.spec_from_file_location("monitor_outbound", SCRIPTS_DIR / "monitor_outbound.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def test_monitor_outbound_writes_csv_and_stops_cleanly_on_sigterm(tmp_path):
@@ -30,6 +39,44 @@ def test_monitor_outbound_writes_csv_and_stops_cleanly_on_sigterm(tmp_path):
     assert len(rows) >= 1
     assert rows[0]["utc"].endswith("Z")
     assert int(rows[0]["fd_limit"]) > 0
+    assert int(rows[0]["open_fds"]) == 0
+
+
+def test_is_locust_process_matches_only_locust_processes():
+    mod = _load_monitor_outbound()
+    other_pid = os.getpid() + 100000
+
+    # Positive cases
+    assert mod._is_locust_process(other_pid, "locust", ["/usr/local/bin/locust", "--headless"])
+    assert mod._is_locust_process(
+        other_pid,
+        "python3.12",
+        ["/home/oem/proj/locust/.venv/bin/python", "/home/oem/proj/locust/.venv/bin/locust", "-f", "probe.py"],
+    )
+    assert mod._is_locust_process(
+        other_pid,
+        "python3",
+        ["python3", "-m", "locust", "--processes", "4"],
+    )
+
+    # Negative cases
+    assert not mod._is_locust_process(os.getpid(), "locust", ["/usr/local/bin/locust"])
+    assert not mod._is_locust_process(
+        other_pid,
+        "python3.12",
+        ["/home/oem/proj/locust/.venv/bin/python", "/home/oem/proj/locust/scripts/monitor_outbound.py", "--out", "x.csv"],
+    )
+    assert not mod._is_locust_process(
+        other_pid,
+        "chatgpt",
+        ["/usr/lib/chatgpt/chatgpt", "/home/oem/IdeaProjects/load-test2/locust/results/r1/report.html"],
+    )
+    assert not mod._is_locust_process(
+        other_pid,
+        "bash",
+        ["bash", "./scripts/run.sh", "probe"],
+    )
+    assert not mod._is_locust_process(other_pid, "python3", [])
 
 
 def test_monitor_target_bash_syntax_is_valid():
