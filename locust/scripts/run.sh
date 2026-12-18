@@ -112,13 +112,52 @@ if [[ "$LOCAL_TARGET" -eq 0 ]]; then
     echo "NOTE: TARGET_SSH_HOST is empty — skipping remote target monitor and remote DB integrity check."
   else
     SSH_DEST="${TARGET_SSH_USER:+${TARGET_SSH_USER}@}${TARGET_SSH_HOST}"
-    t1="$(date -u +%s%3N)"
-    remote_ms="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_DEST" 'date -u +%s%3N')" || {
+    CLOCK_OFFSET_MS="$("$PYTHON" - "$SSH_DEST" <<'PY'
+import subprocess, sys, time
+
+p = subprocess.Popen(
+    [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", sys.argv[1],
+        "echo __READY__; while IFS= read -r _; do date -u +%s%3N; done",
+    ],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    text=True,
+)
+try:
+    for line in p.stdout:
+        if line.strip() == "__READY__":
+            break
+    else:
+        sys.exit(1)
+
+    best_rtt = None
+    best_offset = 0
+    for _ in range(3):
+        t1 = time.time_ns() // 1_000_000
+        p.stdin.write("\n")
+        p.stdin.flush()
+        resp = p.stdout.readline().strip()
+        t2 = time.time_ns() // 1_000_000
+        if not resp:
+            sys.exit(1)
+        rtt = t2 - t1
+        offset = int(resp) - (t1 + t2) // 2
+        if best_rtt is None or rtt < best_rtt:
+            best_rtt = rtt
+            best_offset = offset
+finally:
+    if p.stdin:
+        p.stdin.close()
+    p.wait()
+
+if p.returncode != 0:
+    sys.exit(p.returncode)
+print(best_offset)
+PY
+)" || {
       echo "PREFLIGHT FAILED: SSH to $SSH_DEST failed." >&2; exit 2;
     }
-    t2="$(date -u +%s%3N)"
-    local_mid=$(( (t1 + t2) / 2 ))
-    CLOCK_OFFSET_MS=$(( remote_ms - local_mid ))
     abs_offset="${CLOCK_OFFSET_MS#-}"
     if [[ "$abs_offset" -gt 100 ]]; then
       echo "PREFLIGHT FAILED: Clock offset between load machine and target is ${CLOCK_OFFSET_MS}ms (limit: 100ms)." >&2
