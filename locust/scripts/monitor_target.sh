@@ -42,6 +42,7 @@ if command -v docker >/dev/null 2>&1; then
       | awk -v interval="$INTERVAL" '
           {
             gsub(/\r|\033\[[0-9;]*[a-zA-Z]/, "", $0)
+            sub(/[ \t]+$/, "", $0)
             if ($0 == "" || index($0, ",") == 0) next
             split($0, f, ",")
             name = f[1]
@@ -66,6 +67,29 @@ read_cpu() {
 }
 
 prev_cpu=($(read_cpu))
+
+COMPOSE_ENV_ARGS=()
+REDIS_PW=""
+if [[ -n "$COMPOSE_DIR" && -d "$COMPOSE_DIR" ]]; then
+  env_file=""
+  if [[ -r "$COMPOSE_DIR/.env" ]]; then
+    env_file="$COMPOSE_DIR/.env"
+  elif [[ -r "$COMPOSE_DIR/.env.prod" ]]; then
+    env_file="$COMPOSE_DIR/.env.prod"
+    COMPOSE_ENV_ARGS=(--env-file "$env_file")
+  fi
+  if [[ -n "$env_file" ]]; then
+    raw_pw="$(grep -m1 '^REDIS_PASSWORD=' "$env_file" 2>/dev/null || true)"
+    if [[ -n "$raw_pw" ]]; then
+      raw_pw="${raw_pw#REDIS_PASSWORD=}"
+      raw_pw="${raw_pw%$'\r'}"
+      if [[ ${#raw_pw} -ge 2 && ( "$raw_pw" == \"*\" || "$raw_pw" == \'*\' ) ]]; then
+        raw_pw="${raw_pw:1:${#raw_pw}-2}"
+      fi
+      REDIS_PW="$raw_pw"
+    fi
+  fi
+fi
 
 while true; do
   sleep "$INTERVAL"
@@ -92,24 +116,42 @@ while true; do
     END { printf "%d,%d,%d", (mt-ma)/1024, mt/1024, (st-sf)/1024 }
   ' /proc/meminfo)"
 
-  net_vals="$(awk -F'[: ]+' '
-    NR > 2 && $2 != "lo" && $2 != "" { rx += $3; tx += $11 }
-    END { printf "%d,%d", rx, tx }
+  net_vals="$(awk '
+    NR > 2 {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      colon = index(line, ":")
+      if (colon == 0) next
+      iface = substr(line, 1, colon - 1)
+      if (iface == "lo" || iface ~ /^(docker|br-|veth)/) next
+      rest = substr(line, colon + 1)
+      sub(/^[ \t]+/, "", rest)
+      n = split(rest, f, /[ \t]+/)
+      if (n >= 9) {
+        rx += f[1]
+        tx += f[9]
+      }
+    }
+    END { printf "%.0f,%.0f", rx + 0, tx + 0 }
   ' /proc/net/dev)"
 
-  tcp_estab="$(ss -s 2>/dev/null | awk '/estab/ {for(i=1;i<=NF;i++) if ($i=="estab") {gsub(/,/, "", $(i+1)); print $(i+1); exit}}' || echo 0)"
+  tcp_estab="$(ss -s 2>/dev/null | awk '/estab/ { gsub(/[(),]/, " "); for (i=1; i<=NF; i++) if ($i=="estab") { print $(i+1); exit } }' || echo 0)"
   tcp_estab="${tcp_estab:-0}"
 
   pg_active=0; pg_total=0; redis_mem=0; redis_clients=0
   if [[ -n "$COMPOSE_DIR" && -d "$COMPOSE_DIR" ]] && command -v docker >/dev/null 2>&1; then
-    pg_out="$(cd "$COMPOSE_DIR" && docker compose exec -T db psql -U "$DB_USER" -d "$DB_NAME" -t -A -F ',' \
+    pg_out="$(cd "$COMPOSE_DIR" && docker compose "${COMPOSE_ENV_ARGS[@]}" exec -T db psql -U "$DB_USER" -d "$DB_NAME" -t -A -F ',' \
       -c "SELECT count(*) FILTER (WHERE state='active'), count(*) FROM pg_stat_activity;" 2>/dev/null | tr -d '[:space:]' || true)"
     if [[ "$pg_out" == *,* ]]; then
       pg_active="${pg_out%%,*}"
       pg_total="${pg_out##*,}"
     fi
 
-    redis_info="$(cd "$COMPOSE_DIR" && docker compose exec -T cache-server redis-cli INFO 2>/dev/null | tr -d '\r' || true)"
+    if [[ -n "$REDIS_PW" ]]; then
+      redis_info="$(cd "$COMPOSE_DIR" && REDISCLI_AUTH="$REDIS_PW" docker compose "${COMPOSE_ENV_ARGS[@]}" exec -T -e REDISCLI_AUTH cache-server redis-cli INFO 2>/dev/null | tr -d '\r' || true)"
+    else
+      redis_info="$(cd "$COMPOSE_DIR" && docker compose "${COMPOSE_ENV_ARGS[@]}" exec -T cache-server redis-cli INFO 2>/dev/null | tr -d '\r' || true)"
+    fi
     if [[ -n "$redis_info" ]]; then
       redis_mem="$(awk -F: '/^used_memory:/ {print $2; exit}' <<< "$redis_info")"
       redis_clients="$(awk -F: '/^connected_clients:/ {print $2; exit}' <<< "$redis_info")"

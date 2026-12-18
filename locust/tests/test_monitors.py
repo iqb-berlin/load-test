@@ -1,6 +1,7 @@
 """Tests for locust/scripts/monitor_outbound.py and monitor_target.sh (V1.6)."""
 
 import csv
+import re
 import signal
 import subprocess
 import sys
@@ -30,3 +31,43 @@ def test_monitor_outbound_writes_csv_and_stops_cleanly_on_sigterm(tmp_path):
 def test_monitor_target_bash_syntax_is_valid():
     subprocess.run(["bash", "-n", str(SCRIPTS_DIR / "monitor_target.sh")], check=True)
     subprocess.run(["bash", "-n", str(SCRIPTS_DIR / "run.sh")], check=True)
+
+
+def test_monitor_target_proc_net_dev_awk_64bit_and_virtual_nic_exclusion():
+    script = (SCRIPTS_DIR / "monitor_target.sh").read_text(encoding="utf-8")
+    match = re.search(r"net_vals=\"\$\(awk '([\s\S]*?)' /proc/net/dev\)\"", script)
+    assert match is not None, "Could not locate net_vals awk snippet in monitor_target.sh"
+    awk_prog = match.group(1)
+
+    rx_ens3 = 12_345_678_901  # > 10 GB (> 2^31)
+    tx_ens3 = 456_789_012_345  # > 400 GB (> 2^31)
+    fixture = (
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+        "    lo: 999999999   1000    0    0    0     0          0         0 999999999   1000    0    0    0     0       0          0\n"
+        f"  ens3:{rx_ens3} 5000000    0    0    0     0          0         0 {tx_ens3} 8000000    0    0    0     0       0          0\n"
+        "docker0: 555555555    500    0    0    0     0          0         0 666666666    600    0    0    0     0       0          0\n"
+        "br-a1b2c3d4e5f6: 777777777    700    0    0    0     0          0         0 888888888    800    0    0    0     0       0          0\n"
+        "veth1234567: 111111111    100    0    0    0     0          0         0 222222222    200    0    0    0     0       0          0\n"
+    )
+
+    res = subprocess.run(["awk", awk_prog], input=fixture, text=True, capture_output=True, check=True)
+    assert res.stdout.strip() == f"{rx_ens3},{tx_ens3}"
+
+
+def test_monitor_target_ss_tcp_estab_awk():
+    script = (SCRIPTS_DIR / "monitor_target.sh").read_text(encoding="utf-8")
+    match = re.search(r"tcp_estab=\"\$\(ss -s 2>/dev/null \| awk '([^']+)'", script)
+    assert match is not None, "Could not locate tcp_estab awk snippet in monitor_target.sh"
+    awk_prog = match.group(1)
+
+    fixture = (
+        "Total: 150\n"
+        "TCP:   48 (estab 17, closed 34, orphaned 0, timewait 1)\n"
+        "\n"
+        "Transport Total     IP        IPv6\n"
+        "RAW       0         0         0\n"
+    )
+
+    res = subprocess.run(["awk", awk_prog], input=fixture, text=True, capture_output=True, check=True)
+    assert res.stdout.strip() == "17"
