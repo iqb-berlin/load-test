@@ -189,6 +189,7 @@ manifest = {
     'target_url': '$TARGET_URL',
     'workspace': '$TARGET_WORKSPACE',
     'clock_offset_ms': int('$CLOCK_OFFSET_MS'),
+    'integrity_expected': ('$SCENARIO_MODE' == 'exam') and ('$LOCAL_TARGET' == '1' or bool('$SSH_DEST')),
     'load_host': {'hostname': platform.node(), 'cpus': os.cpu_count()},
     'scenario': config_loader.load_scenario('$SCENARIO'),
 }

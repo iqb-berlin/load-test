@@ -217,14 +217,33 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
     fail_reasons = []
     if totals["failures"] > 0:
         fail_reasons.append(f"Locust HTTP failures: {totals['failures']} (must be 0)")
-    if mode == "probe" and totals["requests"] == 0:
-        fail_reasons.append("Probe recorded 0 HTTP requests")
+    if totals["requests"] == 0:
+        fail_reasons.append(f"{mode.capitalize()} run recorded 0 HTTP requests")
+    if mode == "exam":
+        if not pupils:
+            fail_reasons.append("Exam run recorded 0 pupils in pupils.csv")
+        else:
+            sc = manifest.get("scenario") or {}
+            if "classes" in sc and "pupils_per_class" in sc:
+                expected_pupils = int(sc["classes"]) * int(sc["pupils_per_class"])
+                if pupils.get("total", 0) < expected_pupils:
+                    fail_reasons.append(
+                        f"Incomplete exam run: only {pupils.get('total', 0)}/{expected_pupils} pupils recorded"
+                    )
+        if manifest.get("integrity_expected") is True and not integrity:
+            fail_reasons.append("Postgres answer integrity report missing (integrity.json not found)")
     if pupils.get("fatal_failures", 0) > 0:
         fail_reasons.append(f"Fatal pupil failures: {pupils['fatal_failures']} (must be 0)")
     if integrity:
-        lost = int(integrity.get("missing", 0)) + int(integrity.get("mismatched", 0))
-        if lost > 0 or not integrity.get("pass", True):
-            fail_reasons.append(f"Postgres answer integrity failed (missing={integrity.get('missing', 0)}, mismatched={integrity.get('mismatched', 0)})")
+        checked = int(integrity.get("checked", 0))
+        missing = int(integrity.get("missing", 0))
+        mismatched = int(integrity.get("mismatched", 0))
+        if missing + mismatched > 0 or checked == 0 or not integrity.get("pass", True):
+            detail = f"checked={checked}, missing={missing}, mismatched={mismatched}"
+            errs = integrity.get("errors") or []
+            if checked == 0 and errs:
+                detail += f" - {errs[0]}"
+            fail_reasons.append(f"Postgres answer integrity failed ({detail})")
     if health["restarts"] > 0 or health["oom_killed"] > 0:
         fail_reasons.append(f"Container instability: restarts={health['restarts']}, oom_killed={health['oom_killed']}")
     if pupils.get("ready_p95_s", 0.0) > 30.0:
@@ -489,6 +508,12 @@ def render_html(s: dict) -> str:
 """
 
 
+def _pdf_safe(text: str) -> str:
+    """Normalize text for fpdf2 core Helvetica (latin-1) rendering."""
+    cleaned = " ".join(str(text).replace("\u2014", "-").replace("\u2013", "-").splitlines())
+    return cleaned.encode("latin-1", "replace").decode("latin-1")
+
+
 def render_pdf(s: dict, pdf_path: Path) -> None:
     """Generate a clean 1-page executive summary.pdf using pure-Python fpdf2."""
     pdf = FPDF()
@@ -508,7 +533,7 @@ def render_pdf(s: dict, pdf_path: Path) -> None:
 
     pdf.set_text_color(100, 116, 139)
     pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, f"Run: {s['run_id']}  |  {s['scope']}", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, _pdf_safe(f"Run: {s['run_id']}  |  {s['scope']}"), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(4)
 
     pdf.set_text_color(30, 41, 59)
@@ -519,7 +544,7 @@ def render_pdf(s: dict, pdf_path: Path) -> None:
         pdf.cell(0, 7, "Issues Detected:", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "", 10)
         for item in reasons:
-            pdf.cell(0, 6, f"  - {item}", new_x="LMARGIN", new_y="NEXT")
+            pdf.multi_cell(0, 6, _pdf_safe(f"  - {item}"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(30, 41, 59)
         pdf.ln(3)
 

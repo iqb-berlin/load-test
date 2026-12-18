@@ -160,3 +160,100 @@ def test_summarize_flags_incomplete_health_when_post_missing(tmp_path):
     md = (d / "summary.md").read_text(encoding="utf-8")
     assert "incomplete" in md.lower()
     assert "target_health_post.csv" in md
+
+
+def test_summarize_aborted_empty_exam_run_fails(tmp_path):
+    d = tmp_path / "aborted_exam"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "manifest.json").write_text(
+        json.dumps({"run_id": "aborted_exam", "scenario": {"name": "smoke", "mode": "exam", "classes": 1, "pupils_per_class": 30}}),
+        encoding="utf-8",
+    )
+    with (d / "locust_stats.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["Name", "Request Count", "Failure Count", "Requests/s", "50%", "95%", "99%", "Max Response Time"])
+        w.writeheader()
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 1
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "FAIL"
+    assert any("0 HTTP requests" in reason for reason in summary["fail_reasons"])
+    assert any("0 pupils" in reason for reason in summary["fail_reasons"])
+    assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
+
+
+def test_summarize_incomplete_exam_pupils_fails(tmp_path):
+    d = tmp_path / "incomplete_exam"
+    _make_clean_run_dir(d)
+    (d / "manifest.json").write_text(
+        json.dumps({"run_id": "incomplete_exam", "scenario": {"name": "smoke", "mode": "exam", "classes": 1, "pupils_per_class": 30}}),
+        encoding="utf-8",
+    )
+    with (d / "pupils.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "planned_login_s", "actual_login_s", "ready_s", "finish_s", "status", "retries"])
+        w.writeheader()
+        for i in range(1, 11):
+            w.writerow({"account": f"p{i}", "planned_login_s": "1.0", "actual_login_s": "1.1", "ready_s": "5.0", "finish_s": "60.0", "status": "OK", "retries": "0"})
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 1
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "FAIL"
+    assert any("10/30" in reason for reason in summary["fail_reasons"])
+
+
+def test_summarize_missing_expected_integrity_fails(tmp_path):
+    # 1. integrity_expected=True with missing integrity.json -> FAIL
+    d_fail = tmp_path / "missing_integrity_fail"
+    _make_clean_run_dir(d_fail)
+    (d_fail / "integrity.json").unlink()
+    (d_fail / "manifest.json").write_text(
+        json.dumps({
+            "run_id": "missing_integrity_fail",
+            "integrity_expected": True,
+            "scenario": {"name": "smoke", "mode": "exam"},
+        }),
+        encoding="utf-8",
+    )
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d_fail)], check=False)
+    assert r.returncode == 1
+    summary = json.loads((d_fail / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "FAIL"
+    assert any("integrity.json not found" in reason for reason in summary["fail_reasons"])
+
+    # 2. integrity_expected=False with missing integrity.json -> PASS
+    d_pass = tmp_path / "missing_integrity_pass"
+    _make_clean_run_dir(d_pass)
+    (d_pass / "integrity.json").unlink()
+    (d_pass / "manifest.json").write_text(
+        json.dumps({
+            "run_id": "missing_integrity_pass",
+            "integrity_expected": False,
+            "scenario": {"name": "smoke", "mode": "exam"},
+        }),
+        encoding="utf-8",
+    )
+    r2 = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d_pass)], check=False)
+    assert r2.returncode == 0
+    assert json.loads((d_pass / "summary.json").read_text(encoding="utf-8"))["verdict"] == "PASS"
+
+
+def test_summarize_zero_checked_integrity_shows_checked_and_error(tmp_path):
+    d = tmp_path / "zero_checked"
+    _make_clean_run_dir(d)
+    (d / "integrity.json").write_text(
+        json.dumps({
+            "checked": 0, "matched": 0, "missing": 0, "mismatched": 0,
+            "pass": False, "errors": ["No completed pupils with saved answers found."],
+        }),
+        encoding="utf-8",
+    )
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 1
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "FAIL"
+    assert any("checked=0" in reason and "No completed pupils" in reason for reason in summary["fail_reasons"])
+    assert "checked=0" in (d / "summary.md").read_text(encoding="utf-8")
+    assert "checked=0" in (d / "summary.html").read_text(encoding="utf-8")
+    assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
