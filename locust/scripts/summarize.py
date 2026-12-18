@@ -169,6 +169,7 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")) if (run_dir / "manifest.json").is_file() else {}
     locust_stats = parse_locust_stats(run_dir / "locust_stats.csv")
     pupils = parse_pupils(run_dir / "pupils.csv")
+    schedule_rows = _read_csv(run_dir / "schedule.csv")
     integrity = json.loads((run_dir / "integrity.json").read_text(encoding="utf-8")) if (run_dir / "integrity.json").is_file() else {}
     outbound = _read_csv(run_dir / "outbound_metrics.csv")
     target_host = _read_csv(run_dir / "target_host.csv")
@@ -223,13 +224,17 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
         if not pupils:
             fail_reasons.append("Exam run recorded 0 pupils in pupils.csv")
         else:
-            sc = manifest.get("scenario") or {}
-            if "classes" in sc and "pupils_per_class" in sc:
-                expected_pupils = int(sc["classes"]) * int(sc["pupils_per_class"])
-                if pupils.get("total", 0) < expected_pupils:
-                    fail_reasons.append(
-                        f"Incomplete exam run: only {pupils.get('total', 0)}/{expected_pupils} pupils recorded"
-                    )
+            expected_pupils = 0
+            if schedule_rows:
+                expected_pupils = len(schedule_rows)
+            else:
+                sc = manifest.get("scenario") or {}
+                if "classes" in sc and "pupils_per_class" in sc:
+                    expected_pupils = int(sc["classes"]) * int(sc["pupils_per_class"])
+            if expected_pupils > 0 and pupils.get("total", 0) < expected_pupils:
+                fail_reasons.append(
+                    f"Incomplete exam run: only {pupils.get('total', 0)}/{expected_pupils} pupils recorded"
+                )
         if manifest.get("integrity_expected") is True and not integrity:
             fail_reasons.append("Postgres answer integrity report missing (integrity.json not found)")
     if pupils.get("fatal_failures", 0) > 0:

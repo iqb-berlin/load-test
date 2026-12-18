@@ -202,7 +202,7 @@ WORK_SCHEDULE_CSV=""
 if [[ "$SCENARIO_MODE" == "exam" ]]; then
   ACCOUNTS_PATH="$TARGET_ACCOUNTS_CSV"
   [[ "$ACCOUNTS_PATH" != /* ]] && ACCOUNTS_PATH="$LOCUST_DIR/$ACCOUNTS_PATH"
-  WORK_SCHEDULE_CSV="$(mktemp /tmp/tc_schedule_XXXXXX.csv)"
+  WORK_SCHEDULE_CSV="$(mktemp "${TMPDIR:-/tmp}/tc_schedule_XXXXXX")"
   chmod 600 "$WORK_SCHEDULE_CSV"
   trap 'rm -f "${WORK_SCHEDULE_CSV:-}"' EXIT INT TERM
   "$PYTHON" "$LOCUST_DIR/src/scheduler.py" \

@@ -257,3 +257,40 @@ def test_summarize_zero_checked_integrity_shows_checked_and_error(tmp_path):
     assert "checked=0" in (d / "summary.md").read_text(encoding="utf-8")
     assert "checked=0" in (d / "summary.html").read_text(encoding="utf-8")
     assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
+
+
+def test_summarize_uses_schedule_csv_count_for_capped_max_pupils_runs(tmp_path):
+    # Scenario nominals: 2 * 30 = 60, but schedule.csv is capped at 50 (like 167*30 capped at 5000).
+    d_pass = tmp_path / "capped_pass"
+    _make_clean_run_dir(d_pass)
+    (d_pass / "manifest.json").write_text(
+        json.dumps({"run_id": "capped_pass", "scenario": {"name": "capped", "mode": "exam", "classes": 2, "pupils_per_class": 30}}),
+        encoding="utf-8",
+    )
+    with (d_pass / "schedule.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "password", "role", "class_id", "planned_login_s", "user_seed"])
+        w.writeheader()
+        for i in range(1, 51):
+            w.writerow({"account": f"p{i}", "password": "[REDACTED]", "role": "pupil", "class_id": "c001", "planned_login_s": "1.0", "user_seed": f"42:p{i}"})
+    with (d_pass / "pupils.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "planned_login_s", "actual_login_s", "ready_s", "finish_s", "status", "retries"])
+        w.writeheader()
+        for i in range(1, 51):
+            w.writerow({"account": f"p{i}", "planned_login_s": "1.0", "actual_login_s": "1.1", "ready_s": "5.0", "finish_s": "60.0", "status": "OK", "retries": "0"})
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d_pass)], check=False)
+    assert r.returncode == 0
+    assert json.loads((d_pass / "summary.json").read_text(encoding="utf-8"))["verdict"] == "PASS"
+
+    # If only 45 of 50 scheduled pupils finish -> FAIL reporting 45/50
+    with (d_pass / "pupils.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "planned_login_s", "actual_login_s", "ready_s", "finish_s", "status", "retries"])
+        w.writeheader()
+        for i in range(1, 46):
+            w.writerow({"account": f"p{i}", "planned_login_s": "1.0", "actual_login_s": "1.1", "ready_s": "5.0", "finish_s": "60.0", "status": "OK", "retries": "0"})
+
+    r2 = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d_pass)], check=False)
+    assert r2.returncode == 1
+    summary2 = json.loads((d_pass / "summary.json").read_text(encoding="utf-8"))
+    assert summary2["verdict"] == "FAIL"
+    assert any("45/50" in reason for reason in summary2["fail_reasons"])
