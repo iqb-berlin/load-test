@@ -166,6 +166,10 @@ OUTBOUND_MON_PID=""
 TARGET_MON_PID=""
 REMOTE_MON_DIR="/tmp/tc_mon_${RUN_ID}"
 
+scp_copy() {
+  scp -q -o BatchMode=yes "$@" 2>/dev/null || scp -O -q -o BatchMode=yes "$@"
+}
+
 cleanup() {
   trap - EXIT INT TERM
   if [[ -n "$OUTBOUND_MON_PID" ]]; then
@@ -178,7 +182,7 @@ cleanup() {
   fi
   if [[ "$LOCAL_TARGET" -eq 0 && -n "$SSH_DEST" ]]; then
     ssh -o BatchMode=yes "$SSH_DEST" "pkill -f 'monitor_target.sh $REMOTE_MON_DIR' 2>/dev/null || true" 2>/dev/null || true
-    scp -q "$SSH_DEST:$REMOTE_MON_DIR/*" "$RUN_DIR/" 2>/dev/null || true
+    scp_copy "$SSH_DEST:$REMOTE_MON_DIR/*" "$RUN_DIR/" 2>/dev/null || true
     ssh -o BatchMode=yes "$SSH_DEST" "rm -rf '$REMOTE_MON_DIR'" 2>/dev/null || true
   fi
 }
@@ -191,7 +195,7 @@ if [[ "$LOCAL_TARGET" -eq 1 ]]; then
   "$SCRIPT_DIR/monitor_target.sh" "$RUN_DIR" "$TARGET_COMPOSE_DIR" 5 "$TARGET_DB_USER" "$TARGET_DB_NAME" &
   TARGET_MON_PID=$!
 elif [[ -n "$SSH_DEST" ]]; then
-  scp -q "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:/tmp/monitor_target.sh"
+  scp_copy "$SCRIPT_DIR/monitor_target.sh" "$SSH_DEST:/tmp/monitor_target.sh"
   ssh -o BatchMode=yes "$SSH_DEST" \
     "chmod +x /tmp/monitor_target.sh && /tmp/monitor_target.sh '$REMOTE_MON_DIR' '$TARGET_COMPOSE_DIR' 5 '$TARGET_DB_USER' '$TARGET_DB_NAME'" &
   TARGET_MON_PID=$!
