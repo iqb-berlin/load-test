@@ -107,9 +107,10 @@ curl "${CURL_ARGS[@]}" "$TARGET_URL/api/version" >/dev/null || { echo "PREFLIGHT
 
 SSH_DEST=""
 CLOCK_OFFSET_MS=0
+SKIPPED_REMOTE_MONITOR=0
 if [[ "$LOCAL_TARGET" -eq 0 ]]; then
   if [[ -z "$TARGET_SSH_HOST" ]]; then
-    echo "NOTE: TARGET_SSH_HOST is empty — skipping remote target monitor and remote DB integrity check."
+    SKIPPED_REMOTE_MONITOR=1
   else
     SSH_DEST="${TARGET_SSH_USER:+${TARGET_SSH_USER}@}${TARGET_SSH_HOST}"
     CLOCK_OFFSET_MS="$("$PYTHON" - "$SSH_DEST" <<'PY'
@@ -176,6 +177,10 @@ exec 3>&1 4>&2
 exec > >(tee -a "$RUN_DIR/run.log") 2>&1
 TEE_PID=$!
 
+if [[ "$SKIPPED_REMOTE_MONITOR" -eq 1 ]]; then
+  echo "NOTE: TARGET_SSH_HOST is empty — skipping remote target monitor and remote DB integrity check."
+fi
+
 GIT_SHA="$(git -C "$LOCUST_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 "$PYTHON" -c "
 import json, os, platform, sys
@@ -189,6 +194,7 @@ manifest = {
     'target_url': '$TARGET_URL',
     'workspace': '$TARGET_WORKSPACE',
     'clock_offset_ms': int('$CLOCK_OFFSET_MS'),
+    'target_monitoring_enabled': ('$LOCAL_TARGET' == '1') or bool('$SSH_DEST'),
     'integrity_expected': ('$SCENARIO_MODE' == 'exam') and ('$LOCAL_TARGET' == '1' or bool('$SSH_DEST')),
     'load_host': {'hostname': platform.node(), 'cpus': os.cpu_count()},
     'scenario': config_loader.load_scenario('$SCENARIO'),

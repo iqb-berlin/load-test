@@ -381,3 +381,45 @@ def test_summarize_renders_timeline_graph_and_milestones_across_all_outputs(tmp_
     pdf_bytes = (d / "summary.pdf").read_bytes()
     assert pdf_bytes.startswith(b"%PDF-") and len(pdf_bytes) > 4000
 
+
+def test_summarize_missing_target_monitoring_shows_na_and_warnings(tmp_path):
+    d = tmp_path / "no_target_mon"
+    _make_clean_run_dir(d)
+    (d / "target_host.csv").unlink()
+    (d / "integrity.json").unlink()
+    (d / "manifest.json").write_text(
+        json.dumps({
+            "run_id": "no_target_mon",
+            "target_monitoring_enabled": False,
+            "integrity_expected": False,
+            "scenario": {"name": "smoke", "mode": "exam"},
+        }),
+        encoding="utf-8",
+    )
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 0
+
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "PASS"
+    assert summary["target_host"]["collected"] is False
+    assert summary["target_host"]["avg_cpu_pct"] is None
+    assert summary["target_health"]["collected"] is False
+    assert any("TARGET_SSH_HOST" in w for w in summary["warnings"])
+    assert any("Postgres answer integrity check was skipped" in w for w in summary["warnings"])
+
+    md = (d / "summary.md").read_text(encoding="utf-8")
+    assert "## Warnings" in md
+    assert "Target host telemetry: `N/A`" in md
+    assert "Not collected: skipped (no target SSH / `--local`)" in md
+    assert "Target host avg CPU: `0.0%`" not in md
+
+    html_text = (d / "summary.html").read_text(encoding="utf-8")
+    assert "Telemetry Warnings" in html_text
+    assert "Target monitoring not collected" in html_text
+    assert "Skipped (no target SSH)" in html_text
+    assert "0 / 0" not in html_text
+
+    assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
+
+

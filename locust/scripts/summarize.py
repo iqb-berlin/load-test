@@ -125,7 +125,12 @@ def parse_health_diff(pre_path: Path, post_path: Path) -> dict:
             restarts += post_r - pre_r
         if post_oom:
             ooms += 1
-    return {"restarts": restarts, "oom_killed": ooms, "incomplete": bool(pre) and not bool(post)}
+    return {
+        "collected": bool(pre) or bool(post),
+        "restarts": restarts,
+        "oom_killed": ooms,
+        "incomplete": bool(pre) and not bool(post),
+    }
 
 
 def _ordered_locust_stats(locust_stats: dict[str, dict]) -> list[tuple[str, dict]]:
@@ -200,7 +205,9 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
     mode = _detect_mode(manifest, pupils, locust_stats)
     totals = _locust_totals(locust_stats)
 
+    load_collected = bool(outbound)
     load_peak_cpu = max((_to_float(r.get("cpu_pct")) for r in outbound), default=0.0)
+    target_host_collected = bool(target_host)
     target_peak_steal = max((_to_float(r.get("cpu_steal_pct")) for r in target_host), default=0.0)
     target_cpu_samples = [
         _to_float(r.get("cpu_user_pct")) + _to_float(r.get("cpu_sys_pct")) + _to_float(r.get("cpu_iowait_pct"))
@@ -229,11 +236,11 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
 
     # Validity rules (load generator or cloud VM broke the measurement)
     invalid_reasons = []
-    if load_peak_cpu > 75.0:
+    if load_collected and load_peak_cpu > 75.0:
         invalid_reasons.append(f"Load-machine peak CPU {load_peak_cpu:.1f}% > 75%")
     if pupils.get("login_lag_gt_2s_pct", 0.0) > 1.0:
         invalid_reasons.append(f"Locust login lag >2s on {pupils['login_lag_gt_2s_pct']}% of pupils (>1%)")
-    if target_peak_steal > 5.0:
+    if target_host_collected and target_peak_steal > 5.0:
         invalid_reasons.append(f"Target VM peak CPU steal {target_peak_steal:.1f}% > 5%")
 
     # Pass/Fail rules (Testcenter server capacity & correctness)
@@ -293,6 +300,38 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
     else:
         verdict, exit_code = "PASS", 0
 
+    target_mon_disabled = (
+        manifest.get("target_monitoring_enabled") is False
+        or (mode == "exam" and manifest.get("integrity_expected") is False)
+    )
+    warnings = []
+    if not target_host_collected:
+        if target_mon_disabled:
+            warnings.append(
+                "Target host monitoring was skipped (TARGET_SSH_HOST not set and --local not used) "
+                "- server CPU, RAM, VM steal, PG connections, and container metrics were not collected."
+            )
+        else:
+            warnings.append(
+                "Target host telemetry missing (target_host.csv not found) "
+                "- server CPU, RAM, VM steal, and PG connections could not be verified."
+            )
+    if health["incomplete"]:
+        warnings.append(
+            "Incomplete container health telemetry: target_health_post.csv is missing, "
+            "so restart/OOM counts could not be verified post-run."
+        )
+    elif not health["collected"] and target_host_collected:
+        warnings.append(
+            "Container health telemetry missing (target_health_pre/post.csv not found) "
+            "- restart and OOM counts could not be verified."
+        )
+    if mode == "exam" and not integrity and manifest.get("integrity_expected") is not True:
+        warnings.append(
+            "Postgres answer integrity check was skipped (no target SSH / --local) "
+            "- saved answers in DB were not verified."
+        )
+
     summary = {
         "run_id": manifest.get("run_id", run_dir.name),
         "mode": mode,
@@ -300,18 +339,24 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
         "verdict": verdict,
         "invalid_reasons": invalid_reasons,
         "fail_reasons": fail_reasons,
+        "warnings": warnings,
         "pupils": pupils,
         "milestones": timeline_ctx["milestones"],
         "timeline": timeline_ctx["timeline"],
         "integrity": integrity,
+        "integrity_expected": manifest.get("integrity_expected"),
         "locust_stats": locust_stats,
-        "load_machine": {"peak_cpu_pct": round(load_peak_cpu, 1)},
+        "load_machine": {
+            "collected": load_collected,
+            "peak_cpu_pct": round(load_peak_cpu, 1) if load_collected else None,
+        },
         "target_host": {
-            "avg_cpu_pct": target_avg_cpu,
-            "peak_steal_pct": round(target_peak_steal, 1),
-            "peak_ram_pct": round(target_peak_ram_pct, 1),
-            "max_swap_mb": round(target_max_swap_mb, 1),
-            "max_pg_connections": target_max_pg,
+            "collected": target_host_collected,
+            "avg_cpu_pct": target_avg_cpu if target_host_collected else None,
+            "peak_steal_pct": round(target_peak_steal, 1) if target_host_collected else None,
+            "peak_ram_pct": round(target_peak_ram_pct, 1) if target_host_collected else None,
+            "max_swap_mb": round(target_max_swap_mb, 1) if target_host_collected else None,
+            "max_pg_connections": target_max_pg if target_host_collected else None,
         },
         "target_health": health,
         "containers": containers,
@@ -334,6 +379,10 @@ def render_markdown(s: dict) -> str:
     if s["fail_reasons"]:
         lines.append("## Failure Reasons")
         lines.extend(f"- {r}" for r in s["fail_reasons"])
+        lines.append("")
+    if s.get("warnings"):
+        lines.append("## Warnings")
+        lines.extend(f"- {w}" for w in s["warnings"])
         lines.append("")
 
     if s["pupils"]:
@@ -378,6 +427,13 @@ def render_markdown(s: dict) -> str:
             f"- Checked: `{ig.get('checked', 0)}` | Matched: `{ig.get('matched', 0)}` | Missing: `{ig.get('missing', 0)}` | Mismatched: `{ig.get('mismatched', 0)}`",
             "",
         ])
+    elif s.get("mode", "exam") == "exam":
+        reason = "missing `integrity.json`" if s.get("integrity_expected") is True else "skipped (no target SSH / `--local`)"
+        lines.extend([
+            "## Postgres Answer Integrity",
+            f"- Not collected: {reason}",
+            "",
+        ])
 
     ordered_http = _ordered_locust_stats(s.get("locust_stats") or {})
     if ordered_http:
@@ -393,14 +449,37 @@ def render_markdown(s: dict) -> str:
             )
         lines.append("")
 
-    health_line = f"- Container restarts: `{s['target_health']['restarts']}` | OOMKills: `{s['target_health']['oom_killed']}`"
-    if s["target_health"].get("incomplete"):
-        health_line += " *(WARNING: incomplete — `target_health_post.csv` missing)*"
+    lm = s["load_machine"]
+    lm_collected = lm.get("collected", lm.get("peak_cpu_pct") is not None)
+    load_line = (
+        f"- Load machine peak CPU: `{lm['peak_cpu_pct']}%`"
+        if lm_collected
+        else "- Load machine peak CPU: `N/A` *(not collected)*"
+    )
+
+    th = s["target_host"]
+    th_collected = th.get("collected", th.get("avg_cpu_pct") is not None)
+    target_line = (
+        f"- Target host avg CPU: `{th['avg_cpu_pct']}%` | Peak steal: `{th['peak_steal_pct']}%` "
+        f"| Peak RAM: `{th['peak_ram_pct']}%` | Max swap: `{th['max_swap_mb']} MB` "
+        f"| Max PG conns: `{th['max_pg_connections']}`"
+        if th_collected
+        else "- Target host telemetry: `N/A` *(not collected — `target_host.csv` missing)*"
+    )
+
+    hl = s["target_health"]
+    hl_collected = hl.get("collected", True)
+    if not hl_collected:
+        health_line = "- Container restarts / OOMKills: `N/A` *(not collected)*"
+    else:
+        health_line = f"- Container restarts: `{hl['restarts']}` | OOMKills: `{hl['oom_killed']}`"
+        if hl.get("incomplete"):
+            health_line += " *(WARNING: incomplete — `target_health_post.csv` missing)*"
 
     lines.extend([
         "## Host & Validity Telemetry",
-        f"- Load machine peak CPU: `{s['load_machine']['peak_cpu_pct']}%`",
-        f"- Target host avg CPU: `{s['target_host']['avg_cpu_pct']}%` | Peak steal: `{s['target_host']['peak_steal_pct']}%` | Peak RAM: `{s['target_host']['peak_ram_pct']}%` | Max swap: `{s['target_host']['max_swap_mb']} MB` | Max PG conns: `{s['target_host']['max_pg_connections']}`",
+        load_line,
+        target_line,
         health_line,
         "",
     ])
@@ -440,14 +519,23 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
     ig = s.get("integrity") or {}
     th = s["target_host"]
     hl = s["target_health"]
+    lm = s["load_machine"]
     totals = _locust_totals(s.get("locust_stats") or {})
 
-    health_warn_html = ""
-    if hl.get("incomplete"):
-        health_warn_html = (
-            '<div class="box warn"><strong>Incomplete container health telemetry:</strong> '
-            '<code>target_health_post.csv</code> is missing, so restart/OOM counts could not be verified post-run.</div>'
+    th_collected = th.get("collected", th.get("avg_cpu_pct") is not None)
+    lm_collected = lm.get("collected", lm.get("peak_cpu_pct") is not None)
+    hl_collected = hl.get("collected", True)
+
+    warnings = list(s.get("warnings") or [])
+    if not warnings and hl.get("incomplete"):
+        warnings.append(
+            "Incomplete container health telemetry: target_health_post.csv is missing, "
+            "so restart/OOM counts could not be verified post-run."
         )
+    warnings_html = ""
+    if warnings:
+        warn_items = "".join(f"<li>{html.escape(w)}</li>" for w in warnings)
+        warnings_html = f'<div class="box warn"><h3>Telemetry Warnings</h3><ul>{warn_items}</ul></div>'
 
     if is_probe_view:
         primary_cards = (
@@ -459,13 +547,23 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
             f"<div class=\"muted\">p99: {totals['p99_ms']} ms &middot; Max: {totals['max_ms']} ms</div></div>"
         )
     else:
+        if ig:
+            db_val = f"{ig.get('matched', 0)} / {ig.get('checked', 0)}"
+            db_sub = f"Missing: {ig.get('missing', 0)} &middot; Mismatched: {ig.get('mismatched', 0)}"
+        else:
+            db_val = "N/A"
+            db_sub = (
+                "Missing integrity.json"
+                if s.get("integrity_expected") is True
+                else "Skipped (no target SSH)"
+            )
         primary_cards = (
             f"<div class=\"card\"><div class=\"label\">Simulated Pupils</div><div class=\"val\">{p.get('total', 0)}</div>"
             f"<div class=\"muted\">Failed: {p.get('fatal_failures', 0)} &middot; Retries: {p.get('total_retries', 0)}</div></div>\n"
             f"    <div class=\"card\"><div class=\"label\">Time to Booklet Ready (95%)</div><div class=\"val\">{p.get('ready_p95_s', 0)} s</div>"
             f"<div class=\"muted\">Limit: &le; 30 s &middot; Max: {p.get('ready_max_s', 0)} s</div></div>\n"
-            f"    <div class=\"card\"><div class=\"label\">Answers Saved in DB</div><div class=\"val\">{ig.get('matched', 0)} / {ig.get('checked', 0)}</div>"
-            f"<div class=\"muted\">Missing: {ig.get('missing', 0)} &middot; Mismatched: {ig.get('mismatched', 0)}</div></div>"
+            f"    <div class=\"card\"><div class=\"label\">Answers Saved in DB</div><div class=\"val\">{db_val}</div>"
+            f"<div class=\"muted\">{db_sub}</div></div>"
         )
 
     timeline_section = ""
@@ -546,11 +644,26 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
         if container_rows else ""
     )
 
-    restarts_sub = (
-        f"Validity limit: &le; 75% &middot; Restarts: {hl['restarts']} (incomplete)"
-        if hl.get("incomplete")
-        else f"Validity limit: &le; 75% &middot; Restarts: {hl['restarts']}"
+    if not hl_collected:
+        restarts_sub = "Validity limit: &le; 75% &middot; Restarts: N/A"
+    elif hl.get("incomplete"):
+        restarts_sub = f"Validity limit: &le; 75% &middot; Restarts: {hl['restarts']} (incomplete)"
+    else:
+        restarts_sub = f"Validity limit: &le; 75% &middot; Restarts: {hl['restarts']}"
+
+    server_cpu_val = f"{th['avg_cpu_pct']}%" if th_collected else "N/A"
+    server_cpu_sub = (
+        f"VM Steal: {th['peak_steal_pct']}% (limit &le; 5%)"
+        if th_collected
+        else "Target monitoring not collected"
     )
+    server_ram_val = f"{th['peak_ram_pct']}%" if th_collected else "N/A"
+    server_ram_sub = (
+        f"Swap: {th['max_swap_mb']} MB &middot; PG Conns: {th['max_pg_connections']}"
+        if th_collected
+        else "Swap: N/A &middot; PG Conns: N/A"
+    )
+    load_cpu_val = f"{lm['peak_cpu_pct']}%" if lm_collected else "N/A"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -567,6 +680,8 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
   .card .label {{ font-size: 12px; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }}
   .card .val {{ font-size: 22px; font-weight: 700; margin-top: 4px; }}
   .box {{ border-radius: 8px; padding: 14px 18px; margin: 16px 0; }}
+  .box h3 {{ margin: 0 0 6px; font-size: 15px; }}
+  .box ul {{ margin: 0; padding-left: 20px; }}
   .alert {{ background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }}
   .warn {{ background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }}
   .chart-wrap {{ margin: 12px 0 18px; }}
@@ -589,14 +704,14 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
   </div>
   <p>{html.escape(verdict_note)}</p>
   {reasons_html}
-  {health_warn_html}
+  {warnings_html}
 
   <h2>Key Results</h2>
   <div class="grid">
     {primary_cards}
-    <div class="card"><div class="label">Server Avg CPU</div><div class="val">{th['avg_cpu_pct']}%</div><div class="muted">VM Steal: {th['peak_steal_pct']}% (limit &le; 5%)</div></div>
-    <div class="card"><div class="label">Server Peak RAM</div><div class="val">{th['peak_ram_pct']}%</div><div class="muted">Swap: {th['max_swap_mb']} MB &middot; PG Conns: {th['max_pg_connections']}</div></div>
-    <div class="card"><div class="label">Load Machine Peak CPU</div><div class="val">{s['load_machine']['peak_cpu_pct']}%</div><div class="muted">{restarts_sub}</div></div>
+    <div class="card"><div class="label">Server Avg CPU</div><div class="val">{server_cpu_val}</div><div class="muted">{server_cpu_sub}</div></div>
+    <div class="card"><div class="label">Server Peak RAM</div><div class="val">{server_ram_val}</div><div class="muted">{server_ram_sub}</div></div>
+    <div class="card"><div class="label">Load Machine Peak CPU</div><div class="val">{load_cpu_val}</div><div class="muted">{restarts_sub}</div></div>
   </div>
 
   {timeline_section}
@@ -646,17 +761,61 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
         for item in reasons:
             pdf.multi_cell(0, 6, _pdf_safe(f"  - {item}"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(30, 41, 59)
-        pdf.ln(3)
+        pdf.ln(2)
+
+    warnings = list(s.get("warnings") or [])
+    if warnings:
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_text_color(146, 64, 14)
+        pdf.cell(0, 6, "Telemetry Warnings:", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 9)
+        for item in warnings:
+            pdf.multi_cell(0, 5, _pdf_safe(f"  - {item}"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(30, 41, 59)
+        pdf.ln(2)
 
     p = s.get("pupils") or {}
     ig = s.get("integrity") or {}
     th = s["target_host"]
     hl = s["target_health"]
+    lm = s["load_machine"]
     mode = s.get("mode", "exam")
     is_probe_view = (mode == "probe") and not p
     totals = _locust_totals(s.get("locust_stats") or {})
 
-    health_suffix = " (INCOMPLETE: post-run missing)" if hl.get("incomplete") else ""
+    th_collected = th.get("collected", th.get("avg_cpu_pct") is not None)
+    lm_collected = lm.get("collected", lm.get("peak_cpu_pct") is not None)
+    hl_collected = hl.get("collected", True)
+
+    if not hl_collected:
+        restarts_pdf = "Restarts/OOMs: N/A (not collected)"
+    else:
+        health_suffix = " (INCOMPLETE: post-run missing)" if hl.get("incomplete") else ""
+        restarts_pdf = f"{hl['restarts']} restarts, {hl['oom_killed']} OOMs{health_suffix}"
+
+    server_cpu_pdf = (
+        f"{th['avg_cpu_pct']}% avg CPU  |  {th['peak_steal_pct']}% peak steal (Limit <= 5%)"
+        if th_collected
+        else "N/A (target monitoring not collected)"
+    )
+    server_ram_pdf = (
+        f"{th['peak_ram_pct']}% RAM  |  {th['max_swap_mb']} MB swap  |  {th['max_pg_connections']} max PG conns"
+        if th_collected
+        else "N/A (target monitoring not collected)"
+    )
+    load_cpu_pdf = (
+        f"{lm['peak_cpu_pct']}% peak CPU (Limit <= 75%)"
+        if lm_collected
+        else "N/A (not collected)"
+    )
+    if ig:
+        integrity_pdf = f"{ig.get('matched', 0)} / {ig.get('checked', 0)} matched  (Missing: {ig.get('missing', 0)}, Mismatched: {ig.get('mismatched', 0)})"
+    else:
+        integrity_pdf = (
+            "N/A (missing integrity.json)"
+            if s.get("integrity_expected") is True
+            else "N/A (skipped - no target SSH)"
+        )
 
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(0, 8, "Key Results", new_x="LMARGIN", new_y="NEXT")
@@ -666,19 +825,19 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
             ("Total Requests", f"{totals['requests']}  (Failures: {totals['failures']}, Endpoints: {totals['endpoints']})"),
             ("Throughput", f"{totals['rps']} req/s  (Aggregated p50: {totals['p50_ms']} ms)"),
             ("Latency (p95 / p99 / Max)", f"p95: {totals['p95_ms']} ms  |  p99: {totals['p99_ms']} ms  |  Max: {totals['max_ms']} ms"),
-            ("Server Avg CPU / VM Steal", f"{th['avg_cpu_pct']}% avg CPU  |  {th['peak_steal_pct']}% peak steal (Limit <= 5%)"),
-            ("Server Peak RAM / Swap / PG", f"{th['peak_ram_pct']}% RAM  |  {th['max_swap_mb']} MB swap  |  {th['max_pg_connections']} max PG conns"),
-            ("Load Machine CPU / Restarts", f"{s['load_machine']['peak_cpu_pct']}% peak CPU (Limit <= 75%)  |  {hl['restarts']} restarts, {hl['oom_killed']} OOMs{health_suffix}"),
+            ("Server Avg CPU / VM Steal", server_cpu_pdf),
+            ("Server Peak RAM / Swap / PG", server_ram_pdf),
+            ("Load Machine CPU / Restarts", f"{load_cpu_pdf}  |  {restarts_pdf}"),
         ]
     else:
         summary_rows = [
             ("Simulated Pupils", f"{p.get('total', 0)}  (Failed: {p.get('fatal_failures', 0)}, Retries: {p.get('total_retries', 0)})"),
             ("Time to Booklet Ready (p95)", f"{p.get('ready_p95_s', 0)} s  (Limit <= 30 s, Max: {p.get('ready_max_s', 0)} s)"),
             ("Full-Group Overlap", f"{p.get('full_group_overlap_s', 0)} s  (Login lag >2s: {p.get('login_lag_gt_2s_pct', 0)}%)"),
-            ("Postgres Answer Integrity", f"{ig.get('matched', 0)} / {ig.get('checked', 0)} matched  (Missing: {ig.get('missing', 0)}, Mismatched: {ig.get('mismatched', 0)})"),
-            ("Server Avg CPU / VM Steal", f"{th['avg_cpu_pct']}% avg CPU  |  {th['peak_steal_pct']}% peak steal (Limit <= 5%)"),
-            ("Server Peak RAM / Swap / PG", f"{th['peak_ram_pct']}% RAM  |  {th['max_swap_mb']} MB swap  |  {th['max_pg_connections']} max PG conns"),
-            ("Load Machine CPU / Restarts", f"{s['load_machine']['peak_cpu_pct']}% peak CPU (Limit <= 75%)  |  {hl['restarts']} restarts, {hl['oom_killed']} OOMs{health_suffix}"),
+            ("Postgres Answer Integrity", integrity_pdf),
+            ("Server Avg CPU / VM Steal", server_cpu_pdf),
+            ("Server Peak RAM / Swap / PG", server_ram_pdf),
+            ("Load Machine CPU / Restarts", f"{load_cpu_pdf}  |  {restarts_pdf}"),
         ]
     for label, val in summary_rows:
         pdf.set_font("Helvetica", "B", 10)
