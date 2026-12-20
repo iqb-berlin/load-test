@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Single-command V1 load test orchestrator.
-# Usage: ./scripts/run.sh <scenario> [label] [--local] [--processes N] [--target-env PATH]
+# Usage: ./scripts/run.sh <scenario> [label] [--local] [--processes N] [--target-env PATH] [--allow-shortfall]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,12 +31,14 @@ fi
 LOCAL_TARGET=0
 PROCESSES=1
 TARGET_ENV="$LOCUST_DIR/config/target.env"
+ALLOW_SHORTFALL=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --local) LOCAL_TARGET=1; shift ;;
     --processes) PROCESSES="$2"; shift 2 ;;
     --target-env) TARGET_ENV="$2"; shift 2 ;;
+    --allow-shortfall) ALLOW_SHORTFALL=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -211,11 +213,18 @@ if [[ "$SCENARIO_MODE" == "exam" ]]; then
   WORK_SCHEDULE_CSV="$(mktemp "${TMPDIR:-/tmp}/tc_schedule_XXXXXX")"
   chmod 600 "$WORK_SCHEDULE_CSV"
   trap 'rm -f "${WORK_SCHEDULE_CSV:-}"' EXIT INT TERM
-  "$PYTHON" "$LOCUST_DIR/src/scheduler.py" \
-    --accounts "$ACCOUNTS_PATH" \
-    --scenario "$SCENARIO" \
-    --out "$WORK_SCHEDULE_CSV" \
+  SCHEDULER_ARGS=(
+    --accounts "$ACCOUNTS_PATH"
+    --scenario "$SCENARIO"
+    --out "$WORK_SCHEDULE_CSV"
     --redacted-out "$RUN_DIR/schedule.csv"
+  )
+  [[ "$ALLOW_SHORTFALL" -eq 1 ]] && SCHEDULER_ARGS+=(--allow-shortfall)
+  "$PYTHON" "$LOCUST_DIR/src/scheduler.py" "${SCHEDULER_ARGS[@]}"
+  SCHEDULED_USERS=$(( $(wc -l < "$WORK_SCHEDULE_CSV") - 1 ))
+  if (( SCHEDULED_USERS > 0 && SCHEDULED_USERS < TOTAL_USERS )); then
+    TOTAL_USERS="$SCHEDULED_USERS"
+  fi
 fi
 
 # 5. Start outbound & target monitors with guaranteed trap cleanup.

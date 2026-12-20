@@ -249,17 +249,22 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
         fail_reasons.append(f"Locust HTTP failures: {totals['failures']} (must be 0)")
     if totals["requests"] == 0:
         fail_reasons.append(f"{mode.capitalize()} run recorded 0 HTTP requests")
+    sc = manifest.get("scenario") or {}
+    scenario_classes = int(sc["classes"]) if "classes" in sc else 0
+    scenario_ppc = int(sc["pupils_per_class"]) if "pupils_per_class" in sc else 0
+    scenario_requested = scenario_classes * scenario_ppc if (scenario_classes > 0 and scenario_ppc > 0) else 0
+    scheduled_count = len(schedule_rows)
+    if pupils:
+        if scheduled_count > 0:
+            pupils["scheduled_pupils"] = scheduled_count
+        if scenario_requested > 0:
+            pupils["scenario_requested_pupils"] = scenario_requested
+
     if mode == "exam":
         if not pupils:
             fail_reasons.append("Exam run recorded 0 pupils in pupils.csv")
         else:
-            expected_pupils = 0
-            if schedule_rows:
-                expected_pupils = len(schedule_rows)
-            else:
-                sc = manifest.get("scenario") or {}
-                if "classes" in sc and "pupils_per_class" in sc:
-                    expected_pupils = int(sc["classes"]) * int(sc["pupils_per_class"])
+            expected_pupils = scheduled_count if scheduled_count > 0 else scenario_requested
             if expected_pupils > 0 and pupils.get("total", 0) < expected_pupils:
                 fail_reasons.append(
                     f"Incomplete exam run: only {pupils.get('total', 0)}/{expected_pupils} pupils recorded"
@@ -330,6 +335,17 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
         warnings.append(
             "Postgres answer integrity check was skipped (no target SSH / --local) "
             "- saved answers in DB were not verified."
+        )
+    if (
+        mode == "exam"
+        and scheduled_count > 0
+        and scenario_requested > 0
+        and (scenario_requested - scheduled_count) >= max(1, scenario_ppc)
+    ):
+        warnings.append(
+            f"Account shortfall: scenario configured for {scenario_requested} pupils "
+            f"({scenario_classes} classes x {scenario_ppc}), but only {scheduled_count} were scheduled "
+            f"in schedule.csv (accounts.csv had too few accounts)."
         )
 
     summary = {

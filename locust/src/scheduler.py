@@ -25,10 +25,18 @@ logger = logging.getLogger(__name__)
 SCHEDULE_FIELDS = ["account", "password", "role", "class_id", "planned_login_s", "user_seed"]
 
 
-def generate_schedule(accounts_csv: Path, scenario: dict, out_csv: Path, include_warmup: bool = False) -> list[dict]:
+def generate_schedule(
+    accounts_csv: Path,
+    scenario: dict,
+    out_csv: Path,
+    include_warmup: bool = False,
+    allow_shortfall: bool = False,
+) -> list[dict]:
     """Build deterministic schedule.csv from accounts.csv and a scenario dict."""
     rng = random.Random(scenario["seed"])
-    max_pupils = scenario["classes"] * scenario["pupils_per_class"]
+    classes = int(scenario["classes"])
+    pupils_per_class = int(scenario["pupils_per_class"])
+    max_pupils = classes * pupils_per_class
     window_s = float(scenario.get("arrival_window_s", 0))
 
     with accounts_csv.open(encoding="utf-8", newline="") as f:
@@ -41,6 +49,20 @@ def generate_schedule(accounts_csv: Path, scenario: dict, out_csv: Path, include
 
     if not pupils:
         raise ValueError(f"No matching pupil accounts found in {accounts_csv}")
+
+    shortfall = max_pupils - len(pupils)
+    if shortfall >= pupils_per_class and not allow_shortfall:
+        raise ValueError(
+            f"Insufficient pupil accounts in {accounts_csv}: scenario '{scenario.get('name', 'exam')}' "
+            f"requests {max_pupils} pupils ({classes} classes x {pupils_per_class}), "
+            f"but only {len(pupils)} pupil accounts exist (shortfall: {shortfall}). "
+            f"Regenerate accounts.csv via scripts/generate_data.py or pass --allow-shortfall."
+        )
+    if shortfall > 0:
+        logger.warning(
+            "Scheduled %d/%d pupils from %s (shortfall: %d)",
+            len(pupils), max_pupils, accounts_csv, shortfall,
+        )
 
     # Group by class so each class gets a base arrival time plus intra-class spread.
     by_class: dict[str, list[dict]] = {}
@@ -230,17 +252,38 @@ def main() -> None:
     parser.add_argument("--out", required=True, help="Output schedule.csv path")
     parser.add_argument("--redacted-out", default="", help="Optional path for password-redacted schedule.csv copy")
     parser.add_argument("--include-warmup", action="store_true", help="Include warmup class accounts")
+    parser.add_argument(
+        "--allow-shortfall",
+        action="store_true",
+        help="Allow running with fewer pupil accounts than classes * pupils_per_class",
+    )
     args = parser.parse_args()
 
     scenario = config_loader.load_scenario(args.scenario)
-    out_path = Path(args.out)
-    rows = generate_schedule(Path(args.accounts), scenario, out_path, include_warmup=args.include_warmup)
+    try:
+        rows = generate_schedule(
+            Path(args.accounts),
+            scenario,
+            Path(args.out),
+            include_warmup=args.include_warmup,
+            allow_shortfall=args.allow_shortfall,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+    requested = int(scenario["classes"]) * int(scenario["pupils_per_class"])
+    if len(rows) < requested:
+        print(
+            f"WARNING: Scheduled {len(rows)}/{requested} pupils "
+            f"(shortfall: {requested - len(rows)}; partial final class or --allow-shortfall)."
+        )
     if args.redacted_out:
         redacted_path = Path(args.redacted_out)
-        redact_schedule_csv(out_path, redacted_path)
+        redact_schedule_csv(Path(args.out), redacted_path)
         print(f"Wrote {redacted_path} ({len(rows)} scheduled users, passwords redacted)")
     else:
-        print(f"Wrote {out_path} ({len(rows)} scheduled users)")
+        print(f"Wrote {args.out} ({len(rows)} scheduled users)")
 
 
 if __name__ == "__main__":

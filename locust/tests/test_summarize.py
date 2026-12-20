@@ -423,3 +423,32 @@ def test_summarize_missing_target_monitoring_shows_na_and_warnings(tmp_path):
     assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
 
 
+def test_summarize_warns_on_full_class_account_shortfall(tmp_path):
+    d = tmp_path / "shortfall_run"
+    _make_clean_run_dir(d)
+    # Scenario configured for 10 x 30 = 300 pupils, but only 30 scheduled & executed (like smoke2015)
+    (d / "manifest.json").write_text(
+        json.dumps({"run_id": "shortfall_run", "scenario": {"name": "smoke", "mode": "exam", "classes": 10, "pupils_per_class": 30}}),
+        encoding="utf-8",
+    )
+    with (d / "schedule.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "password", "role", "class_id", "planned_login_s", "user_seed"])
+        w.writeheader()
+        for i in range(1, 31):
+            w.writerow({"account": f"p{i}", "password": "[REDACTED]", "role": "pupil", "class_id": "c001", "planned_login_s": "1.0", "user_seed": f"42:p{i}"})
+    with (d / "pupils.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "planned_login_s", "actual_login_s", "ready_s", "finish_s", "status", "retries"])
+        w.writeheader()
+        for i in range(1, 31):
+            w.writerow({"account": f"p{i}", "planned_login_s": "1.0", "actual_login_s": "1.1", "ready_s": "5.0", "finish_s": "60.0", "status": "OK", "retries": "0"})
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 0
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["pupils"]["scheduled_pupils"] == 30
+    assert summary["pupils"]["scenario_requested_pupils"] == 300
+    assert any("Account shortfall" in w and "300" in w and "30" in w for w in summary["warnings"])
+    assert "Account shortfall" in (d / "summary.md").read_text(encoding="utf-8")
+    assert "Account shortfall" in (d / "summary.html").read_text(encoding="utf-8")
+
+

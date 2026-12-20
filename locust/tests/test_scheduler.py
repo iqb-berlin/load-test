@@ -35,6 +35,33 @@ def test_generate_schedule_is_deterministic_and_excludes_warmup(tmp_path):
     assert all(r["class_id"] == "c001" for r in r1)
 
 
+def test_generate_schedule_rejects_full_class_shortfall_unless_allowed(tmp_path):
+    accounts_csv = tmp_path / "accounts.csv"
+    with accounts_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["account", "password", "role", "class_id"])
+        w.writeheader()
+        for i in range(1, 31):
+            w.writerow({"account": f"lt_c001_p{i:02d}", "password": "pw", "role": "pupil", "class_id": "c001"})
+
+    # Scenario requests 10 x 30 = 300 pupils, but only 30 exist -> fails fast by default
+    scenario_300 = {"name": "big", "mode": "exam", "seed": 42, "classes": 10, "pupils_per_class": 30, "arrival_window_s": 30}
+    out = tmp_path / "sched.csv"
+    try:
+        scheduler.generate_schedule(accounts_csv, scenario_300, out)
+        assert False, "Expected ValueError on full-class shortfall"
+    except ValueError as exc:
+        assert "300 pupils" in str(exc) and "only 30" in str(exc)
+
+    # Explicit opt-in via allow_shortfall succeeds with the available 30 accounts
+    rows = scheduler.generate_schedule(accounts_csv, scenario_300, out, allow_shortfall=True)
+    assert len(rows) == 30
+
+    # Partial final-class cap (shortfall < pupils_per_class, e.g. 2x20=40 capped to 30) is allowed
+    scenario_cap = {"name": "capped", "mode": "exam", "seed": 42, "classes": 2, "pupils_per_class": 20, "arrival_window_s": 10}
+    rows_cap = scheduler.generate_schedule(accounts_csv, scenario_cap, out)
+    assert len(rows_cap) == 30
+
+
 def test_four_workers_31_accounts_executes_every_account_exactly_once(tmp_path):
     """V1.4 Done-when: --processes 4 with 31 accounts (not divisible by 4) -> 0 dupes, 0 drops."""
     accounts_csv = tmp_path / "accounts.csv"
