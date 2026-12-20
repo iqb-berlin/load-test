@@ -294,3 +294,90 @@ def test_summarize_uses_schedule_csv_count_for_capped_max_pupils_runs(tmp_path):
     summary2 = json.loads((d_pass / "summary.json").read_text(encoding="utf-8"))
     assert summary2["verdict"] == "FAIL"
     assert any("45/50" in reason for reason in summary2["fail_reasons"])
+
+
+def test_summarize_renders_timeline_graph_and_milestones_across_all_outputs(tmp_path):
+    d = tmp_path / "exam_with_timeline"
+    _make_clean_run_dir(d)
+    start_epoch = 1797600000
+    (d / "manifest.json").write_text(
+        json.dumps({
+            "run_id": "exam_with_timeline",
+            "start_epoch": start_epoch,
+            "scenario": {"name": "smoke", "mode": "exam", "classes": 1, "pupils_per_class": 10},
+        }),
+        encoding="utf-8",
+    )
+    with (d / "pupils.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(
+            f,
+            fieldnames=["account", "planned_login_s", "actual_login_s", "logged_in_s", "ready_s", "all_resources_s", "finish_s", "status", "retries"],
+        )
+        w.writeheader()
+        for i in range(10):
+            planned = i * 1.0
+            w.writerow({
+                "account": f"p{i+1}",
+                "planned_login_s": f"{planned:.3f}",
+                "actual_login_s": f"{planned + 0.02:.3f}",
+                "logged_in_s": f"{planned + 0.25:.3f}",
+                "ready_s": f"{planned + 0.60:.3f}",
+                "all_resources_s": f"{planned + 1.05:.3f}",
+                "finish_s": f"{planned + 20.0:.3f}",
+                "status": "OK",
+                "retries": "0",
+            })
+
+    with (d / "locust_stats_history.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(
+            f,
+            fieldnames=["Timestamp", "User Count", "Type", "Name", "Requests/s", "Failures/s", "50%", "95%", "Total Request Count", "Total Failure Count"],
+        )
+        w.writeheader()
+        reqs = 0
+        for dt in range(0, 31):
+            reqs += 25 if 1 <= dt <= 10 else (8 if dt > 10 else 0)
+            w.writerow({
+                "Timestamp": str(start_epoch + dt),
+                "User Count": "10" if dt < 30 else "0",
+                "Type": "",
+                "Name": "Aggregated",
+                "Requests/s": "10.0",
+                "Failures/s": "0.0",
+                "50%": "N/A" if dt == 0 else "45",
+                "95%": "N/A" if dt == 0 else ("160" if dt <= 11 else "70"),
+                "Total Request Count": str(reqs),
+                "Total Failure Count": "0",
+            })
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 0
+
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verdict"] == "PASS"
+    assert summary["timeline"]["start_epoch"] == start_epoch
+    assert summary["timeline"]["peak_rps"] == 25.0
+    assert len(summary["timeline"]["series"]) >= 30
+    ms_by_key = {m["key"]: m for m in summary["milestones"]}
+    assert set(ms_by_key.keys()) == {"logged_in", "test_started", "all_resources", "finished"}
+    assert ms_by_key["logged_in"]["source"] == "pupils.csv"
+    assert ms_by_key["all_resources"]["source"] == "pupils.csv"
+    assert ms_by_key["logged_in"]["elapsed_s"]["p50"] < ms_by_key["test_started"]["elapsed_s"]["p50"]
+    assert ms_by_key["test_started"]["elapsed_s"]["p50"] < ms_by_key["all_resources"]["elapsed_s"]["p50"]
+
+    md = (d / "summary.md").read_text(encoding="utf-8")
+    assert "## Pupil Milestones" in md
+    assert "| Logged in |" in md
+    assert "| Test started (booklet ready) |" in md
+    assert "| All resources loaded |" in md
+    assert "| Finished (logged out) |" in md
+
+    html_text = (d / "summary.html").read_text(encoding="utf-8")
+    assert "<svg" in html_text
+    assert "Run Timeline &amp; Pupil Milestones" in html_text
+    assert "Pupil Milestone Progress" in html_text
+    assert "All resources loaded" in html_text
+
+    pdf_bytes = (d / "summary.pdf").read_bytes()
+    assert pdf_bytes.startswith(b"%PDF-") and len(pdf_bytes) > 4000
+

@@ -13,8 +13,15 @@ import html
 import json
 import math
 from pathlib import Path
+import sys
 
 from fpdf import FPDF
+
+SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import timeline_chart  # noqa: E402
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -165,10 +172,25 @@ def _detect_mode(manifest: dict, pupils: dict, locust_stats: dict[str, dict]) ->
     return "exam"
 
 
+def _load_timeline_context(run_dir: Path, manifest: dict | None = None) -> dict:
+    if manifest is None:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")) if (run_dir / "manifest.json").is_file() else {}
+    pupil_rows = _read_csv(run_dir / "pupils.csv")
+    history_rows = _read_csv(run_dir / "locust_stats_history.csv")
+    return timeline_chart.build_timeline_context(manifest, pupil_rows, history_rows)
+
+
+def _fmt_milestone_s(val: float | None) -> str:
+    if val is None:
+        return "-"
+    return f"{val:.2f}s"
+
+
 def summarize_run(run_dir: Path) -> tuple[dict, int]:
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")) if (run_dir / "manifest.json").is_file() else {}
     locust_stats = parse_locust_stats(run_dir / "locust_stats.csv")
     pupils = parse_pupils(run_dir / "pupils.csv")
+    timeline_ctx = _load_timeline_context(run_dir, manifest)
     schedule_rows = _read_csv(run_dir / "schedule.csv")
     integrity = json.loads((run_dir / "integrity.json").read_text(encoding="utf-8")) if (run_dir / "integrity.json").is_file() else {}
     outbound = _read_csv(run_dir / "outbound_metrics.csv")
@@ -279,6 +301,8 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
         "invalid_reasons": invalid_reasons,
         "fail_reasons": fail_reasons,
         "pupils": pupils,
+        "milestones": timeline_ctx["milestones"],
+        "timeline": timeline_ctx["timeline"],
         "integrity": integrity,
         "locust_stats": locust_stats,
         "load_machine": {"peak_cpu_pct": round(load_peak_cpu, 1)},
@@ -321,6 +345,31 @@ def render_markdown(s: dict) -> str:
             f"- Full-group overlap: `{p['full_group_overlap_s']}s` | Login lag >2s: `{p['login_lag_gt_2s_pct']}%`",
             "",
         ])
+
+    milestones = s.get("milestones") or []
+    if milestones:
+        lines.extend([
+            "## Pupil Milestones",
+            "| Milestone | Reached | p50 (elapsed) | p95 (elapsed) | p99 (elapsed) | p100 (max) | Wait p95 (from arrival) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        any_proxy = False
+        for m in milestones:
+            is_proxy = m.get("source") == "locust_history_proxy"
+            any_proxy = any_proxy or is_proxy
+            label = f"{m['label']}*" if is_proxy else m["label"]
+            el = m.get("elapsed_s") or {}
+            wt = m.get("from_planned_arrival_s") or {}
+            reached = f"{m['reached']}/{m['total_pupils']} ({m['reached_pct']}%)"
+            lines.append(
+                f"| {label} | {reached} | {_fmt_milestone_s(el.get('p50'))} | "
+                f"{_fmt_milestone_s(el.get('p95'))} | {_fmt_milestone_s(el.get('p99'))} | "
+                f"{_fmt_milestone_s(el.get('p100'))} | {_fmt_milestone_s(wt.get('p95'))} |"
+            )
+        if any_proxy:
+            lines.append("")
+            lines.append("*\\* Estimated from Locust stats history (per-pupil column not recorded in this run).*")
+        lines.append("")
 
     if s["integrity"]:
         ig = s["integrity"]
@@ -365,7 +414,7 @@ def render_markdown(s: dict) -> str:
     return "\n".join(lines)
 
 
-def render_html(s: dict) -> str:
+def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
     verdict = s["verdict"]
     mode = s.get("mode", "exam")
     p = s.get("pupils") or {}
@@ -419,6 +468,48 @@ def render_html(s: dict) -> str:
             f"<div class=\"muted\">Missing: {ig.get('missing', 0)} &middot; Mismatched: {ig.get('mismatched', 0)}</div></div>"
         )
 
+    timeline_section = ""
+    if timeline_ctx and timeline_ctx.get("has_chart"):
+        svg_markup = timeline_chart.render_timeline_svg(timeline_ctx)
+        if svg_markup:
+            chart_title = "Run Timeline &amp; Pupil Milestones" if (s.get("milestones") or []) else "Run Timeline"
+            timeline_section = f'<h2>{chart_title}</h2><div class="chart-wrap">{svg_markup}</div>'
+
+    milestone_colors = {m["key"]: m["color"] for m in timeline_chart.MILESTONE_DEFS}
+    milestones_section = ""
+    milestones = s.get("milestones") or []
+    if milestones:
+        m_rows = ""
+        any_proxy = False
+        for m in milestones:
+            is_proxy = m.get("source") == "locust_history_proxy"
+            any_proxy = any_proxy or is_proxy
+            label = f"{m['label']}*" if is_proxy else m["label"]
+            color = milestone_colors.get(m["key"], "#475569")
+            el = m.get("elapsed_s") or {}
+            wt = m.get("from_planned_arrival_s") or {}
+            m_rows += (
+                f"<tr><td><span class='dot' style='background:{color};'></span>{html.escape(label)}</td>"
+                f"<td class='num'>{m['reached']}/{m['total_pupils']} ({m['reached_pct']}%)</td>"
+                f"<td class='num'>{html.escape(_fmt_milestone_s(el.get('p50')))}</td>"
+                f"<td class='num'>{html.escape(_fmt_milestone_s(el.get('p95')))}</td>"
+                f"<td class='num'>{html.escape(_fmt_milestone_s(el.get('p99')))}</td>"
+                f"<td class='num'>{html.escape(_fmt_milestone_s(el.get('p100')))}</td>"
+                f"<td class='num'>{html.escape(_fmt_milestone_s(wt.get('p95')))}</td></tr>"
+            )
+        proxy_note = (
+            "<p class='muted'>* Estimated from Locust stats history (per-pupil column not recorded in this run).</p>"
+            if any_proxy else ""
+        )
+        milestones_section = (
+            "<h2>Pupil Milestones</h2>"
+            "<table><thead><tr><th>Milestone</th><th class='num'>Reached</th>"
+            "<th class='num'>p50 (elapsed)</th><th class='num'>p95 (elapsed)</th>"
+            "<th class='num'>p99 (elapsed)</th><th class='num'>p100 (max)</th>"
+            "<th class='num'>Wait p95</th></tr></thead>"
+            f"<tbody>{m_rows}</tbody></table>{proxy_note}"
+        )
+
     http_rows = ""
     for name, st in _ordered_locust_stats(s.get("locust_stats") or {}):
         http_rows += (
@@ -467,7 +558,7 @@ def render_html(s: dict) -> str:
 <meta charset="utf-8">
 <title>Load Test Report — {html.escape(s['run_id'])}</title>
 <style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; max-width: 860px; margin: 32px auto; padding: 0 20px; line-height: 1.5; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; max-width: 900px; margin: 32px auto; padding: 0 20px; line-height: 1.5; }}
   .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 16px; margin-bottom: 20px; }}
   .badge {{ background: {badge_bg}; color: #fff; font-weight: 700; font-size: 18px; padding: 8px 18px; border-radius: 8px; }}
   .muted {{ color: #64748b; font-size: 13px; margin: 4px 0 0; }}
@@ -478,12 +569,14 @@ def render_html(s: dict) -> str:
   .box {{ border-radius: 8px; padding: 14px 18px; margin: 16px 0; }}
   .alert {{ background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }}
   .warn {{ background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }}
+  .chart-wrap {{ margin: 12px 0 18px; }}
+  .dot {{ display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }}
   table {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }}
   th, td {{ text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }}
   th {{ background: #f1f5f9; }}
   .num {{ text-align: right; }}
   h2 {{ margin-top: 26px; font-size: 17px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }}
-  @media print {{ body {{ margin: 0; max-width: none; }} .card {{ break-inside: avoid; }} }}
+  @media print {{ body {{ margin: 0; max-width: none; }} .card, .chart-wrap {{ break-inside: avoid; }} }}
 </style>
 </head>
 <body>
@@ -506,6 +599,8 @@ def render_html(s: dict) -> str:
     <div class="card"><div class="label">Load Machine Peak CPU</div><div class="val">{s['load_machine']['peak_cpu_pct']}%</div><div class="muted">{restarts_sub}</div></div>
   </div>
 
+  {timeline_section}
+  {milestones_section}
   {http_section}
   {container_section}
 </body>
@@ -519,8 +614,8 @@ def _pdf_safe(text: str) -> str:
     return cleaned.encode("latin-1", "replace").decode("latin-1")
 
 
-def render_pdf(s: dict, pdf_path: Path) -> None:
-    """Generate a clean 1-page executive summary.pdf using pure-Python fpdf2."""
+def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> None:
+    """Generate a clean executive summary.pdf using pure-Python fpdf2."""
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
@@ -591,9 +686,77 @@ def render_pdf(s: dict, pdf_path: Path) -> None:
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(0, 7, val, border="B", new_x="LMARGIN", new_y="NEXT")
 
+    if timeline_ctx and timeline_ctx.get("has_chart"):
+        layout_preview = timeline_chart.build_chart_layout(timeline_ctx)
+        if layout_preview is not None:
+            chart_h_mm = (layout_preview["height"] / layout_preview["width"]) * 190.0
+            if pdf.get_y() + chart_h_mm + 14.0 > pdf.page_break_trigger:
+                pdf.add_page()
+            else:
+                pdf.ln(3)
+            pdf.set_font("Helvetica", "B", 12)
+            pdf.set_text_color(30, 41, 59)
+            chart_heading = "Run Timeline & Pupil Milestones" if (s.get("milestones") or []) else "Run Timeline"
+            pdf.cell(0, 7, chart_heading, new_x="LMARGIN", new_y="NEXT")
+            timeline_chart.draw_timeline_pdf(pdf, timeline_ctx, x_mm=10.0, width_mm=190.0)
+
+    milestones = s.get("milestones") or []
+    if milestones:
+        needed_mm = 16.0 + len(milestones) * 6.0 + 6.0
+        if pdf.get_y() + needed_mm > pdf.page_break_trigger:
+            pdf.add_page()
+        else:
+            pdf.ln(2)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(30, 41, 59)
+        pdf.cell(0, 7, "Pupil Milestones", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_fill_color(241, 245, 249)
+        pdf.cell(58, 6, "Milestone", border=1, fill=True)
+        pdf.cell(28, 6, "Reached", border=1, align="R", fill=True)
+        pdf.cell(20, 6, "p50 (t)", border=1, align="R", fill=True)
+        pdf.cell(20, 6, "p95 (t)", border=1, align="R", fill=True)
+        pdf.cell(20, 6, "p99 (t)", border=1, align="R", fill=True)
+        pdf.cell(20, 6, "p100 (t)", border=1, align="R", fill=True)
+        pdf.cell(24, 6, "Wait p95", border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+
+        milestone_colors = {m["key"]: m["color"] for m in timeline_chart.MILESTONE_DEFS}
+        pdf.set_font("Helvetica", "", 8.5)
+        any_proxy = False
+        for m in milestones:
+            is_proxy = m.get("source") == "locust_history_proxy"
+            any_proxy = any_proxy or is_proxy
+            label = f"{m['label']}*" if is_proxy else m["label"]
+            el = m.get("elapsed_s") or {}
+            wt = m.get("from_planned_arrival_s") or {}
+            row_x = pdf.get_x()
+            row_y = pdf.get_y()
+            pdf.cell(58, 5.5, "    " + _pdf_safe(label), border=1)
+            # Draw colored swatch dot inside milestone cell
+            hex_col = milestone_colors.get(m["key"], "#475569").lstrip("#")
+            pdf.set_fill_color(int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16))
+            pdf.ellipse(row_x + 1.8, row_y + 1.75, 2.0, 2.0, style="F")
+            pdf.set_fill_color(241, 245, 249)
+
+            reached = f"{m['reached']}/{m['total_pupils']} ({m['reached_pct']}%)"
+            pdf.cell(28, 5.5, reached, border=1, align="R")
+            pdf.cell(20, 5.5, _fmt_milestone_s(el.get("p50")), border=1, align="R")
+            pdf.cell(20, 5.5, _fmt_milestone_s(el.get("p95")), border=1, align="R")
+            pdf.cell(20, 5.5, _fmt_milestone_s(el.get("p99")), border=1, align="R")
+            pdf.cell(20, 5.5, _fmt_milestone_s(el.get("p100")), border=1, align="R")
+            pdf.cell(24, 5.5, _fmt_milestone_s(wt.get("p95")), border=1, align="R", new_x="LMARGIN", new_y="NEXT")
+        if any_proxy:
+            pdf.set_text_color(100, 116, 139)
+            pdf.set_font("Helvetica", "I", 8)
+            pdf.cell(0, 5, "* Estimated from Locust stats history (per-pupil column not recorded in this run).", new_x="LMARGIN", new_y="NEXT")
+            pdf.set_text_color(30, 41, 59)
+
     ordered_http = _ordered_locust_stats(s.get("locust_stats") or {})
     if ordered_http:
-        pdf.ln(4)
+        if pdf.get_y() + 26.0 > pdf.page_break_trigger:
+            pdf.add_page()
+        else:
+            pdf.ln(4)
         pdf.set_font("Helvetica", "B", 12)
         pdf.cell(0, 7, "HTTP Endpoint Summary", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "B", 9)
@@ -619,7 +782,10 @@ def render_pdf(s: dict, pdf_path: Path) -> None:
             pdf.cell(17, 5.5, str(st["max_ms"]), border=1, align="R", new_x="LMARGIN", new_y="NEXT")
 
     if s["containers"]:
-        pdf.ln(4)
+        if pdf.get_y() + 26.0 > pdf.page_break_trigger:
+            pdf.add_page()
+        else:
+            pdf.ln(4)
         pdf.set_font("Helvetica", "B", 12)
         pdf.cell(0, 7, "Server Services (Peak Usage)", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "B", 9)
@@ -645,10 +811,11 @@ def main() -> None:
 
     run_dir = Path(args.run_dir)
     summary, exit_code = summarize_run(run_dir)
+    timeline_ctx = _load_timeline_context(run_dir)
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (run_dir / "summary.md").write_text(render_markdown(summary), encoding="utf-8")
-    (run_dir / "summary.html").write_text(render_html(summary), encoding="utf-8")
-    render_pdf(summary, run_dir / "summary.pdf")
+    (run_dir / "summary.html").write_text(render_html(summary, timeline_ctx), encoding="utf-8")
+    render_pdf(summary, run_dir / "summary.pdf", timeline_ctx)
     print(f"Summary written to {run_dir} (md/json/html/pdf) — verdict: {summary['verdict']} (exit {exit_code})")
     raise SystemExit(exit_code)
 
