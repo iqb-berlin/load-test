@@ -452,3 +452,32 @@ def test_summarize_warns_on_full_class_account_shortfall(tmp_path):
     assert "Account shortfall" in (d / "summary.html").read_text(encoding="utf-8")
 
 
+def test_summarize_reports_target_peak_cpu_and_peak_iowait(tmp_path):
+    d = tmp_path / "iowait_spike"
+    _make_clean_run_dir(d)
+    with (d / "target_host.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(
+            f,
+            fieldnames=["utc", "cpu_user_pct", "cpu_sys_pct", "cpu_iowait_pct", "cpu_steal_pct", "mem_used_mb", "mem_total_mb", "swap_used_mb", "pg_total"],
+        )
+        w.writeheader()
+        w.writerow({"utc": "2026-12-20T22:18:30Z", "cpu_user_pct": "2.0", "cpu_sys_pct": "1.5", "cpu_iowait_pct": "0.3", "cpu_steal_pct": "0.0", "mem_used_mb": "1340", "mem_total_mb": "32000", "swap_used_mb": "0", "pg_total": "9"})
+        w.writerow({"utc": "2026-12-20T22:18:42Z", "cpu_user_pct": "1.9", "cpu_sys_pct": "1.6", "cpu_iowait_pct": "9.6", "cpu_steal_pct": "0.0", "mem_used_mb": "1350", "mem_total_mb": "32000", "swap_used_mb": "0", "pg_total": "13"})
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--run-dir", str(d)], check=False)
+    assert r.returncode == 0
+    summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    assert summary["target_host"]["avg_cpu_pct"] == 8.4
+    assert summary["target_host"]["peak_cpu_pct"] == 13.1
+    assert summary["target_host"]["peak_iowait_pct"] == 9.6
+
+    md = (d / "summary.md").read_text(encoding="utf-8")
+    assert "peak `13.1%`" in md
+    assert "Peak iowait: `9.6%`" in md
+
+    html_text = (d / "summary.html").read_text(encoding="utf-8")
+    assert "8.4% / 13.1%" in html_text
+    assert "iowait: 9.6%" in html_text
+    assert (d / "summary.pdf").is_file() and (d / "summary.pdf").stat().st_size > 1000
+
+

@@ -209,11 +209,13 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
     load_peak_cpu = max((_to_float(r.get("cpu_pct")) for r in outbound), default=0.0)
     target_host_collected = bool(target_host)
     target_peak_steal = max((_to_float(r.get("cpu_steal_pct")) for r in target_host), default=0.0)
+    target_peak_iowait = max((_to_float(r.get("cpu_iowait_pct")) for r in target_host), default=0.0)
     target_cpu_samples = [
         _to_float(r.get("cpu_user_pct")) + _to_float(r.get("cpu_sys_pct")) + _to_float(r.get("cpu_iowait_pct"))
         for r in target_host
     ]
     target_avg_cpu = round(sum(target_cpu_samples) / len(target_cpu_samples), 1) if target_cpu_samples else 0.0
+    target_peak_cpu = round(max(target_cpu_samples), 1) if target_cpu_samples else 0.0
     target_peak_ram_pct = max(
         ((_to_float(r.get("mem_used_mb")) / max(1.0, _to_float(r.get("mem_total_mb"), 1.0))) * 100.0 for r in target_host),
         default=0.0,
@@ -369,6 +371,8 @@ def summarize_run(run_dir: Path) -> tuple[dict, int]:
         "target_host": {
             "collected": target_host_collected,
             "avg_cpu_pct": target_avg_cpu if target_host_collected else None,
+            "peak_cpu_pct": target_peak_cpu if target_host_collected else None,
+            "peak_iowait_pct": round(target_peak_iowait, 1) if target_host_collected else None,
             "peak_steal_pct": round(target_peak_steal, 1) if target_host_collected else None,
             "peak_ram_pct": round(target_peak_ram_pct, 1) if target_host_collected else None,
             "max_swap_mb": round(target_max_swap_mb, 1) if target_host_collected else None,
@@ -475,13 +479,17 @@ def render_markdown(s: dict) -> str:
 
     th = s["target_host"]
     th_collected = th.get("collected", th.get("avg_cpu_pct") is not None)
-    target_line = (
-        f"- Target host avg CPU: `{th['avg_cpu_pct']}%` | Peak steal: `{th['peak_steal_pct']}%` "
-        f"| Peak RAM: `{th['peak_ram_pct']}%` | Max swap: `{th['max_swap_mb']} MB` "
-        f"| Max PG conns: `{th['max_pg_connections']}`"
-        if th_collected
-        else "- Target host telemetry: `N/A` *(not collected — `target_host.csv` missing)*"
-    )
+    if th_collected:
+        peak_cpu_str = f" / peak `{th['peak_cpu_pct']}%`" if th.get("peak_cpu_pct") is not None else ""
+        iowait_str = f" | Peak iowait: `{th['peak_iowait_pct']}%`" if th.get("peak_iowait_pct") is not None else ""
+        target_line = (
+            f"- Target host CPU: avg `{th['avg_cpu_pct']}%`{peak_cpu_str}{iowait_str} "
+            f"| Peak steal: `{th['peak_steal_pct']}%` "
+            f"| Peak RAM: `{th['peak_ram_pct']}%` | Max swap: `{th['max_swap_mb']} MB` "
+            f"| Max PG conns: `{th['max_pg_connections']}`"
+        )
+    else:
+        target_line = "- Target host telemetry: `N/A` *(not collected — `target_host.csv` missing)*"
 
     hl = s["target_health"]
     hl_collected = hl.get("collected", True)
@@ -667,12 +675,21 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
     else:
         restarts_sub = f"Validity limit: &le; 75% &middot; Restarts: {hl['restarts']}"
 
-    server_cpu_val = f"{th['avg_cpu_pct']}%" if th_collected else "N/A"
-    server_cpu_sub = (
-        f"VM Steal: {th['peak_steal_pct']}% (limit &le; 5%)"
-        if th_collected
-        else "Target monitoring not collected"
-    )
+    if th_collected:
+        server_cpu_val = (
+            f"{th['avg_cpu_pct']}% / {th['peak_cpu_pct']}%"
+            if th.get("peak_cpu_pct") is not None
+            else f"{th['avg_cpu_pct']}%"
+        )
+        iowait_part = (
+            f"iowait: {th['peak_iowait_pct']}% &middot; "
+            if th.get("peak_iowait_pct") is not None
+            else ""
+        )
+        server_cpu_sub = f"{iowait_part}Steal: {th['peak_steal_pct']}% (limit &le; 5%)"
+    else:
+        server_cpu_val = "N/A"
+        server_cpu_sub = "Target monitoring not collected"
     server_ram_val = f"{th['peak_ram_pct']}%" if th_collected else "N/A"
     server_ram_sub = (
         f"Swap: {th['max_swap_mb']} MB &middot; PG Conns: {th['max_pg_connections']}"
@@ -725,7 +742,7 @@ def render_html(s: dict, timeline_ctx: dict | None = None) -> str:
   <h2>Key Results</h2>
   <div class="grid">
     {primary_cards}
-    <div class="card"><div class="label">Server Avg CPU</div><div class="val">{server_cpu_val}</div><div class="muted">{server_cpu_sub}</div></div>
+    <div class="card"><div class="label">Server CPU (Avg / Peak)</div><div class="val">{server_cpu_val}</div><div class="muted">{server_cpu_sub}</div></div>
     <div class="card"><div class="label">Server Peak RAM</div><div class="val">{server_ram_val}</div><div class="muted">{server_ram_sub}</div></div>
     <div class="card"><div class="label">Load Machine Peak CPU</div><div class="val">{load_cpu_val}</div><div class="muted">{restarts_sub}</div></div>
   </div>
@@ -809,11 +826,12 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
         health_suffix = " (INCOMPLETE: post-run missing)" if hl.get("incomplete") else ""
         restarts_pdf = f"{hl['restarts']} restarts, {hl['oom_killed']} OOMs{health_suffix}"
 
-    server_cpu_pdf = (
-        f"{th['avg_cpu_pct']}% avg CPU  |  {th['peak_steal_pct']}% peak steal (Limit <= 5%)"
-        if th_collected
-        else "N/A (target monitoring not collected)"
-    )
+    if th_collected:
+        peak_part = f" / {th['peak_cpu_pct']}% peak" if th.get("peak_cpu_pct") is not None else ""
+        iowait_part = f"  |  {th['peak_iowait_pct']}% peak iowait" if th.get("peak_iowait_pct") is not None else ""
+        server_cpu_pdf = f"{th['avg_cpu_pct']}% avg{peak_part}{iowait_part}  |  {th['peak_steal_pct']}% steal (<= 5%)"
+    else:
+        server_cpu_pdf = "N/A (target monitoring not collected)"
     server_ram_pdf = (
         f"{th['peak_ram_pct']}% RAM  |  {th['max_swap_mb']} MB swap  |  {th['max_pg_connections']} max PG conns"
         if th_collected
@@ -841,7 +859,7 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
             ("Total Requests", f"{totals['requests']}  (Failures: {totals['failures']}, Endpoints: {totals['endpoints']})"),
             ("Throughput", f"{totals['rps']} req/s  (Aggregated p50: {totals['p50_ms']} ms)"),
             ("Latency (p95 / p99 / Max)", f"p95: {totals['p95_ms']} ms  |  p99: {totals['p99_ms']} ms  |  Max: {totals['max_ms']} ms"),
-            ("Server Avg CPU / VM Steal", server_cpu_pdf),
+            ("Server CPU / iowait / Steal", server_cpu_pdf),
             ("Server Peak RAM / Swap / PG", server_ram_pdf),
             ("Load Machine CPU / Restarts", f"{load_cpu_pdf}  |  {restarts_pdf}"),
         ]
@@ -851,7 +869,7 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
             ("Time to Booklet Ready (p95)", f"{p.get('ready_p95_s', 0)} s  (Limit <= 30 s, Max: {p.get('ready_max_s', 0)} s)"),
             ("Full-Group Overlap", f"{p.get('full_group_overlap_s', 0)} s  (Login lag >2s: {p.get('login_lag_gt_2s_pct', 0)}%)"),
             ("Postgres Answer Integrity", integrity_pdf),
-            ("Server Avg CPU / VM Steal", server_cpu_pdf),
+            ("Server CPU / iowait / Steal", server_cpu_pdf),
             ("Server Peak RAM / Swap / PG", server_ram_pdf),
             ("Load Machine CPU / Restarts", f"{load_cpu_pdf}  |  {restarts_pdf}"),
         ]
