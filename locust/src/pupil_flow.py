@@ -10,8 +10,9 @@ import http_client
 
 PUPIL_CSV_FIELDS = [
     "account", "role", "class_id", "planned_login_s", "actual_login_s",
-    "ready_s", "finish_s", "status", "retries", "fatal_error",
-    "missed_actions", "last_unit", "last_edit_seq", "last_answer_hash",
+    "logged_in_s", "ready_s", "all_resources_s", "finish_s", "status",
+    "retries", "fatal_error", "missed_actions", "last_unit",
+    "last_edit_seq", "last_answer_hash",
 ]
 
 
@@ -63,7 +64,9 @@ def _load_unit(user, headers, group_token, workspace, test_id, unit, retries, se
     return True, total_retries, ""
 
 
-def _background_load_units(user, headers, group_token, workspace, test_id, units, retries, secrets, bg_state):
+def _background_load_units(
+    user, headers, group_token, workspace, test_id, units, retries, secrets, bg_state, base_epoch: float
+):
     """Sequential background download matching Testcenter's concatMap in LAZY mode."""
     for unit in units:
         ok, r, err = _load_unit(user, headers, group_token, workspace, test_id, unit, retries, secrets)
@@ -71,6 +74,7 @@ def _background_load_units(user, headers, group_token, workspace, test_id, units
         if not ok:
             bg_state["error"] = err
             return
+    bg_state["all_resources_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
 
 
 def _make_answer_payload(account: str, unit_id: str, alias: str, edit_seq: int, ts_ms: int) -> tuple[dict, str]:
@@ -106,7 +110,9 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         "class_id": row["class_id"],
         "planned_login_s": f"{planned_login_s:.3f}",
         "actual_login_s": "",
+        "logged_in_s": "",
         "ready_s": "",
+        "all_resources_s": "",
         "finish_s": "",
         "status": "FAILED",
         "retries": 0,
@@ -118,11 +124,13 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
     }
     secrets = [password] if password else []
     bg_greenlet = None
-    bg_state = {"retries": 0, "error": ""}
+    bg_state = {"retries": 0, "error": "", "all_resources_s": ""}
 
     def fail(msg: str) -> dict:
         if bg_greenlet is not None and not bg_greenlet.ready():
             bg_greenlet.kill(block=True)
+        if bg_state["all_resources_s"] and not result["all_resources_s"]:
+            result["all_resources_s"] = bg_state["all_resources_s"]
         result["retries"] += bg_state["retries"]
         bg_state["retries"] = 0
         result["fatal_error"] = http_client.scrub_secrets(msg, secrets)
@@ -158,6 +166,7 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
     if resp is None:
         return fail("login failed")
 
+    result["logged_in_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
     session = resp.json()
     token = session["token"]
     group_token = session["groupToken"]
@@ -194,8 +203,12 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         if loading_mode == "LAZY" and len(units) > 1:
             bg_greenlet = gevent.spawn(
                 _background_load_units,
-                user, headers, group_token, workspace, test_id, units[1:], retries, secrets, bg_state,
+                user, headers, group_token, workspace, test_id, units[1:], retries, secrets, bg_state, base_epoch,
             )
+        else:
+            result["all_resources_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
+    else:
+        result["all_resources_s"] = f"{max(0.0, time.time() - base_epoch):.3f}"
 
     # Initial test state + log -> marks "Time to Booklet Ready"
     resp, r = http_client.send_request(
@@ -308,6 +321,8 @@ def run_pupil(user, row: dict, scenario: dict, target: dict, manifest: dict, sta
         bg_greenlet.join()
         result["retries"] += bg_state["retries"]
         bg_state["retries"] = 0
+        if bg_state["all_resources_s"]:
+            result["all_resources_s"] = bg_state["all_resources_s"]
         if bg_state["error"]:
             return fail(f"background {bg_state['error']}")
 

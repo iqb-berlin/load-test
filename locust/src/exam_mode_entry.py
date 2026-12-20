@@ -111,7 +111,8 @@ class ScheduledUser(FastHttpUser):
                 _write_pupil_row(self.environment.run_dir, {
                     "account": row["account"], "role": row.get("role", "pupil"),
                     "class_id": row["class_id"], "planned_login_s": row["planned_login_s"],
-                    "actual_login_s": "", "ready_s": "", "finish_s": "", "status": "DRY_RUN",
+                    "actual_login_s": "", "logged_in_s": "", "ready_s": "", "all_resources_s": "",
+                    "finish_s": "", "status": "DRY_RUN",
                     "retries": 0, "fatal_error": "", "missed_actions": 0,
                     "last_unit": "", "last_edit_seq": 0, "last_answer_hash": "",
                 })

@@ -170,6 +170,9 @@ def test_early_failure_stops_background_loader(monkeypatch):
     res = pupil_flow.run_pupil(user, row, scenario, target, manifest, start_epoch=1000.0)
     assert res["status"] == "FAILED"
     assert "response save failed" in res["fatal_error"]
+    assert res["logged_in_s"] != ""
+    assert res["ready_s"] != ""
+    assert res["all_resources_s"] == ""
 
     calls_at_return = len(client.calls)
     real_sleep(0.1)
@@ -269,3 +272,100 @@ def test_htm_resource_allows_html_while_voud_rejects_html(monkeypatch):
     res_voud = pupil_flow.run_pupil(SimpleNamespace(client=HtmlResourceClient(), timeout=10), row, scenario, target, voud_manifest, start_epoch=1000.0)
     assert res_voud["status"] == "FAILED"
     assert "resource download failed (unit1.voud)" in res_voud["fatal_error"]
+
+
+def test_milestone_timestamps_in_lazy_and_eager_modes(monkeypatch):
+    real_sleep = pupil_flow.gevent.sleep
+    fake_now = [1000.0]
+    monkeypatch.setattr(pupil_flow.time, "time", lambda: fake_now[0])
+
+    def fake_sleep(s):
+        fake_now[0] += s
+        real_sleep(0)
+
+    monkeypatch.setattr(pupil_flow.gevent, "sleep", fake_sleep)
+
+    class TimedClient(RecordingClient):
+        def request(self, method, path, **kwargs):
+            if path == "/api/session/login":
+                fake_now[0] += 0.2
+            elif path.endswith("/u1.voud"):
+                fake_now[0] += 0.3
+            elif path.endswith("/u2.voud"):
+                fake_now[0] += 0.6
+            elif path.endswith("/log"):
+                fake_now[0] += 0.1
+            return super().request(method, path, **kwargs)
+
+    row = {
+        "account": "lt_c001_p05", "password": "pw5", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "1.0", "user_seed": "5:lt_c001_p05",
+    }
+    target = {"TARGET_WORKSPACE": "ws_1"}
+    manifest = {
+        "spa_assets": ["/"],
+        "units": [
+            {"unit_id": "U1", "alias": "u1_a", "resources": [{"name": "u1.voud", "expected_bytes": 20}]},
+            {"unit_id": "U2", "alias": "u2_a", "resources": [{"name": "u2.voud", "expected_bytes": 20}]},
+        ],
+    }
+
+    # LAZY mode: Unit 2 loads asynchronously after ready_s -> logged_in_s < ready_s < all_resources_s < finish_s
+    lazy_scenario = {
+        "booklet_name": "BOOKLET.SAMPLE-1", "loading_mode": "LAZY",
+        "lock_test_on_termination": False, "retries": 0,
+        "exam_duration_s": 20, "response_interval_s": 5,
+    }
+    res_lazy = pupil_flow.run_pupil(SimpleNamespace(client=TimedClient(), timeout=10), row, lazy_scenario, target, manifest, start_epoch=1000.0)
+    assert res_lazy["status"] == "OK"
+    assert float(res_lazy["actual_login_s"]) < float(res_lazy["logged_in_s"])
+    assert float(res_lazy["logged_in_s"]) < float(res_lazy["ready_s"])
+    assert float(res_lazy["ready_s"]) < float(res_lazy["all_resources_s"])
+    assert float(res_lazy["all_resources_s"]) < float(res_lazy["finish_s"])
+
+    # EAGER mode: all units load synchronously before ready_s -> logged_in_s < all_resources_s < ready_s < finish_s
+    fake_now[0] = 1000.0
+    eager_scenario = dict(lazy_scenario, loading_mode="EAGER")
+    res_eager = pupil_flow.run_pupil(SimpleNamespace(client=TimedClient(), timeout=10), row, eager_scenario, target, manifest, start_epoch=1000.0)
+    assert res_eager["status"] == "OK"
+    assert float(res_eager["actual_login_s"]) < float(res_eager["logged_in_s"])
+    assert float(res_eager["logged_in_s"]) < float(res_eager["all_resources_s"])
+    assert float(res_eager["all_resources_s"]) < float(res_eager["ready_s"])
+    assert float(res_eager["ready_s"]) < float(res_eager["finish_s"])
+
+
+def test_failed_login_and_interrupted_bg_leave_unreached_milestones_empty(monkeypatch):
+    real_sleep = pupil_flow.gevent.sleep
+    fake_now = [1000.0]
+    monkeypatch.setattr(pupil_flow.time, "time", lambda: fake_now[0])
+    monkeypatch.setattr(pupil_flow.gevent, "sleep", lambda s: (fake_now.__setitem__(0, fake_now[0] + s), real_sleep(0)))
+
+    class FailingLoginClient(RecordingClient):
+        def request(self, method, path, **kwargs):
+            if path == "/api/session/login":
+                return FakeResponse(401, b"unauthorized")
+            return super().request(method, path, **kwargs)
+
+    row = {
+        "account": "lt_c001_p06", "password": "pw6", "role": "pupil",
+        "class_id": "c001", "planned_login_s": "0.0", "user_seed": "6:lt_c001_p06",
+    }
+    scenario = {
+        "booklet_name": "BOOKLET.SAMPLE-1", "loading_mode": "LAZY",
+        "lock_test_on_termination": False, "retries": 0,
+        "exam_duration_s": 10, "response_interval_s": 5,
+    }
+    target = {"TARGET_WORKSPACE": "ws_1"}
+    manifest = {
+        "spa_assets": ["/"],
+        "units": [
+            {"unit_id": "U1", "alias": "u1_a", "resources": [{"name": "u1.voud", "expected_bytes": 20}]},
+            {"unit_id": "U2", "alias": "u2_a", "resources": [{"name": "u2.voud", "expected_bytes": 20}]},
+        ],
+    }
+
+    res = pupil_flow.run_pupil(SimpleNamespace(client=FailingLoginClient(), timeout=10), row, scenario, target, manifest, start_epoch=1000.0)
+    assert res["status"] == "FAILED"
+    assert res["logged_in_s"] == ""
+    assert res["ready_s"] == ""
+    assert res["all_resources_s"] == ""

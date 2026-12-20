@@ -302,6 +302,13 @@ else
     START_DELAY=5
   fi
   START_EPOCH=$(( $(date +%s) + START_DELAY ))
+  "$PYTHON" - "$RUN_DIR/manifest.json" "$START_EPOCH" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text(encoding="utf-8"))
+data["start_epoch"] = int(sys.argv[2])
+p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+PY
   "$LOCUST" -f "$LOCUST_DIR/src/exam_mode_entry.py" \
     --schedule "$WORK_SCHEDULE_CSV" \
     --start-epoch "$START_EPOCH" \
