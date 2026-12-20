@@ -731,11 +731,11 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
             wt = m.get("from_planned_arrival_s") or {}
             row_x = pdf.get_x()
             row_y = pdf.get_y()
-            pdf.cell(58, 5.5, "    " + _pdf_safe(label), border=1)
+            pdf.cell(58, 5.5, "     " + _pdf_safe(label), border=1)
             # Draw colored swatch dot inside milestone cell
             hex_col = milestone_colors.get(m["key"], "#475569").lstrip("#")
             pdf.set_fill_color(int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16))
-            pdf.ellipse(row_x + 1.8, row_y + 1.75, 2.0, 2.0, style="F")
+            pdf.ellipse(row_x + 1.6, row_y + 1.85, 1.8, 1.8, style="F")
             pdf.set_fill_color(241, 245, 249)
 
             reached = f"{m['reached']}/{m['total_pupils']} ({m['reached_pct']}%)"
@@ -753,7 +753,8 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
 
     ordered_http = _ordered_locust_stats(s.get("locust_stats") or {})
     if ordered_http:
-        if pdf.get_y() + 26.0 > pdf.page_break_trigger:
+        needed_http_mm = min(110.0, 16.0 + len(ordered_http) * 5.5)
+        if pdf.get_y() + needed_http_mm > pdf.page_break_trigger:
             pdf.add_page()
         else:
             pdf.ln(4)
@@ -782,7 +783,8 @@ def render_pdf(s: dict, pdf_path: Path, timeline_ctx: dict | None = None) -> Non
             pdf.cell(17, 5.5, str(st["max_ms"]), border=1, align="R", new_x="LMARGIN", new_y="NEXT")
 
     if s["containers"]:
-        if pdf.get_y() + 26.0 > pdf.page_break_trigger:
+        needed_ctr_mm = min(80.0, 16.0 + len(s["containers"]) * 5.5)
+        if pdf.get_y() + needed_ctr_mm > pdf.page_break_trigger:
             pdf.add_page()
         else:
             pdf.ln(4)

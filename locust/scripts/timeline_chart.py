@@ -834,13 +834,25 @@ def render_timeline_svg(ctx: dict) -> str:
         for gx, _ in layout["x_ticks"]:
             parts.append(f'<line x1="{gx:.1f}" y1="{box.y:.1f}" x2="{gx:.1f}" y2="{box.y+box.h:.1f}" stroke="#e2e8f0" stroke-width="0.6"/>')
 
-    # Vertical milestone lines across all panels (over backgrounds/grids, under data lines)
-    for vl in layout["vlines"]:
-        dash = "4,3" if vl["pkey"] == "p50" else "1.5,2.5"
-        parts.append(
-            f'<line x1="{vl["x"]:.1f}" y1="{vl["track_y"]:.1f}" x2="{vl["x"]:.1f}" y2="{layout["vlines_bottom"]:.1f}" '
-            f'stroke="{vl["color"]}" stroke-opacity="0.48" stroke-width="1.15" stroke-dasharray="{dash}"/>'
-        )
+    # Vertical milestone lines inside each plot panel (so panel titles stay unobstructed)
+    for panel in layout["panels"]:
+        box = panel["box"]
+        for vl in layout["vlines"]:
+            dash = "4,3" if vl["pkey"] == "p50" else "1.5,2.5"
+            parts.append(
+                f'<line x1="{vl["x"]:.1f}" y1="{box.y:.1f}" x2="{vl["x"]:.1f}" y2="{box.y+box.h:.1f}" '
+                f'stroke="{vl["color"]}" stroke-opacity="0.48" stroke-width="1.15" stroke-dasharray="{dash}"/>'
+            )
+
+    # Subtle connector ticks from each milestone track down to the bottom of the ruler band
+    if layout["ruler_tracks"]:
+        ruler_bottom = layout["ruler_tracks"][-1]["y"] + 9.0
+        for vl in layout["vlines"]:
+            dash = "4,3" if vl["pkey"] == "p50" else "1.5,2.5"
+            parts.append(
+                f'<line x1="{vl["x"]:.1f}" y1="{vl["track_y"]:.1f}" x2="{vl["x"]:.1f}" y2="{ruler_bottom:.1f}" '
+                f'stroke="{vl["color"]}" stroke-opacity="0.48" stroke-width="1.1" stroke-dasharray="{dash}"/>'
+            )
 
     # Milestone ruler tracks & badges (with inner circle/diamond marker icon)
     for trk in layout["ruler_tracks"]:
@@ -1036,16 +1048,30 @@ def draw_timeline_pdf(pdf: Any, ctx: dict, *, x_mm: float = 10.0, width_mm: floa
         for gx, _ in layout["x_ticks"]:
             pdf.line(sx(gx), sy(box.y), sx(gx), sy(box.y + box.h))
 
-    # Vertical milestone guide lines across all panels (over backgrounds/grids, under data lines)
-    for vl in layout["vlines"]:
-        rc, gc, bc = _hex_to_rgb(vl["color"])
-        pdf.set_draw_color(int(rc * 0.48 + 255 * 0.52), int(gc * 0.48 + 255 * 0.52), int(bc * 0.48 + 255 * 0.52))
-        pdf.set_line_width(0.26)
-        if vl["pkey"] == "p50":
-            pdf.set_dash_pattern(dash=1.1, gap=0.8)
-        else:
-            pdf.set_dash_pattern(dash=0.45, gap=0.7)
-        pdf.line(sx(vl["x"]), sy(vl["track_y"]), sx(vl["x"]), sy(layout["vlines_bottom"]))
+    # Vertical milestone guide lines inside each plot panel (keeping panel titles unobstructed)
+    for panel in layout["panels"]:
+        box = panel["box"]
+        for vl in layout["vlines"]:
+            rc, gc, bc = _hex_to_rgb(vl["color"])
+            pdf.set_draw_color(int(rc * 0.48 + 255 * 0.52), int(gc * 0.48 + 255 * 0.52), int(bc * 0.48 + 255 * 0.52))
+            pdf.set_line_width(0.26)
+            if vl["pkey"] == "p50":
+                pdf.set_dash_pattern(dash=1.1, gap=0.8)
+            else:
+                pdf.set_dash_pattern(dash=0.45, gap=0.7)
+            pdf.line(sx(vl["x"]), sy(box.y), sx(vl["x"]), sy(box.y + box.h))
+
+    if layout["ruler_tracks"]:
+        ruler_bottom = layout["ruler_tracks"][-1]["y"] + 9.0
+        for vl in layout["vlines"]:
+            rc, gc, bc = _hex_to_rgb(vl["color"])
+            pdf.set_draw_color(int(rc * 0.48 + 255 * 0.52), int(gc * 0.48 + 255 * 0.52), int(bc * 0.48 + 255 * 0.52))
+            pdf.set_line_width(0.24)
+            if vl["pkey"] == "p50":
+                pdf.set_dash_pattern(dash=1.1, gap=0.8)
+            else:
+                pdf.set_dash_pattern(dash=0.45, gap=0.7)
+            pdf.line(sx(vl["x"]), sy(vl["track_y"]), sx(vl["x"]), sy(ruler_bottom))
     pdf.set_dash_pattern()
 
     # Milestone ruler tracks & pill badges (with inner circle/diamond marker icon)
