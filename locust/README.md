@@ -17,8 +17,7 @@
   The scripts load its units and their files in the same order as the Testcenter frontend, using the file list the Testcenter returns when the test starts.
 - `timeout` is the time in seconds after which a request counts as failed.
 - `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
-  As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
-  A user whose login, test start or test loading fails stops.
+  As in the frontend, the app, login and test start are not repeated. Repeated attempts appear as `<name> (retry)` in the statistics.
 - `navigation-tls-ca` is a CA file that `WorkUser` verifies the server certificate with.
 - Locust's own settings, e.g. `locustfile`, `users`, `spawn-rate` and `run-time`, are described in the [Locust documentation](https://docs.locust.io/en/stable/configuration.html).
 
@@ -45,6 +44,8 @@
 - Run `locust` in the `locust` directory, followed by the user classes to use, e.g. `locust StartUser`. It runs headless as set in `locust.conf`.
 - Without a user class, Locust runs all classes at once, splitting the users between them. Locust cannot read the user classes from `locust.conf`.
 - `locust --list` shows the available user classes.
+- Failures or stopped users mean the Testcenter did not cope with the load. A user that cannot start the test stops and is not replaced.
+  Empty downloads and error pages instead of files count as failures too.
 
 ## Web UI with login
 Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.

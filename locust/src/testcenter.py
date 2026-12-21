@@ -1,7 +1,9 @@
 """Requests to the Testcenter that the user classes in locustfile.py share."""
 import json
 import time
+from collections.abc import Callable
 from html.parser import HTMLParser
+from typing import Any
 from urllib.parse import urljoin
 from xml.etree import ElementTree
 
@@ -15,6 +17,10 @@ FRONTEND_RETRY_DELAYS = [0.05, 0.5, 1, 2]
 # The frontend does not repeat requests that failed with these status codes
 NON_RETRYABLE_STATUS_CODES = (401, 403)
 
+# A check gets a response with a 2xx status and returns a failure message, or None if the response is fine.
+# Responses are typed Any because HttpUser and FastHttpUser return different classes without a common base.
+Check = Callable[[Any], str | None]
+
 
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
@@ -24,24 +30,46 @@ def get_retry_delay(attempt: int) -> float:
     return FRONTEND_RETRY_DELAYS[min(attempt, len(FRONTEND_RETRY_DELAYS) - 1)]
 
 
-def get_failure_message(response) -> str:
+def get_failure_message(response: Any, check: Check | None) -> str | None:
     if response.status_code == 0:
         return f'No response: {response.error}'
-    return f'HTTP {response.status_code}'
+    if not 200 <= response.status_code < 300:
+        return f'HTTP {response.status_code}'
+    return check(response) if check else None
 
 
-def send_request(user, method: str, path: str, name: str, retries: int, **kwargs):
+def check_file(path: str) -> Check:
     """
-    Counts only 2xx responses as success and repeats failed requests up to `retries` times.
+    Returns a check for downloaded files: they must not be empty, and only HTML files may be an HTML page.
+    A misconfigured server or proxy may answer with an error page and status 200 instead.
+    """
+    is_html = path.split('?')[0].lower().endswith(('.htm', '.html'))
+
+    def check(response: Any) -> str | None:
+        content = response.content or b''
+        if not content:
+            return 'Empty file'
+        if not is_html and content[:100].lstrip().lower().startswith((b'<!doctype html', b'<html')):
+            return 'HTML page instead of the file'
+        return None
+    return check
+
+
+def send_request(user, method: str, path: str, name: str, retries: int, check: Check | None = None, **kwargs):
+    """
+    Counts only 2xx responses that pass `check` as success and repeats failed requests up to `retries` times.
+    Repeated attempts are reported under the name with ' (retry)' appended.
     Returns the successful response, or None if all attempts failed.
     """
     for attempt in range(retries + 1):
-        with user.client.request(method, path, name=name, timeout=user.timeout, catch_response=True,
+        attempt_name = f'{name} (retry)' if attempt else name
+        with user.client.request(method, path, name=attempt_name, timeout=user.timeout, catch_response=True,
                                  **kwargs) as response:
-            if 200 <= response.status_code < 300:
+            failure = get_failure_message(response, check)
+            if failure is None:
                 response.success()
                 return response
-            response.failure(get_failure_message(response))
+            response.failure(failure)
         if attempt == retries or response.status_code in NON_RETRYABLE_STATUS_CODES:
             return None
         gevent.sleep(get_retry_delay(attempt))
@@ -70,13 +98,13 @@ def load_app(user):
     Loads the frontend like a browser opening the Testcenter: index.html, the files it references and the
     configuration that app.component.ts requests. Files the app loads lazily later on are not included.
     """
-    response = send_request(user, 'GET', '/', 'App: index.html', 0)
+    response = send_request(user, 'GET', '/', 'App: index.html', 0, check_file('index.html'))
     if response is None:
         raise StopUser()
     parser = AppFileParser()
     parser.feed(response.text)
     for path in parser.paths:
-        send_request(user, 'GET', path, f'App: {path}', 0)
+        send_request(user, 'GET', path, f'App: {path}', 0, check_file(path))
     send_request(user, 'GET', '/api/system/config', 'getSystemConfig', 0)
     send_request(user, 'GET', '/api/sys-check-mode', 'getSysCheckMode', 0)
 
@@ -140,10 +168,10 @@ def load_test_content(user, headers, group_token, test_number, test_data, units)
         player = files['usesPlayer'][0]
         if player not in players:
             players.add(player)
-            send_request(user, 'GET', file_path + player, f'File: {player}', retries)
+            send_request(user, 'GET', file_path + player, f'File: {player}', retries, check_file(player))
 
     for file in queue:
-        send_request(user, 'GET', file_path + file, f'File: {file}', retries)
+        send_request(user, 'GET', file_path + file, f'File: {file}', retries, check_file(file))
 
     send_request(user, 'PUT', f'/api/test/{test_number}/log', 'putTestLog', retries, headers=headers,
                  json=[{'key': 'LOADCOMPLETE', 'content': '', 'timeStamp': now_ms()}])
