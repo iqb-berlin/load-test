@@ -27,6 +27,7 @@
 - `StartUser` starts the test once per user, like a group of test takers starting at the same time:
   it loads the app (`index.html`, the files it references and the app configuration), logs in, starts the booklet,
   loads all units and their files, reports that loading is complete and sets the test running.
+  The row `Test start (total)` shows the whole time from opening the app until the test runs.
   Files the app only loads later on are not included. On a local dev stack the app is served by the development server, so its timings differ from a production server.
 - `WorkUser` starts the test like `StartUser` and then, about every 5 seconds, either saves an answer, like the frontend does while a test taker works,
   or moves on to the next unit. The task weights make it save 11 answers per unit on average.

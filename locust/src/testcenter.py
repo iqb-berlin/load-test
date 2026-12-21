@@ -181,7 +181,19 @@ def start_test(user) -> tuple[dict, str, list[tuple[str, str]]]:
     """
     Opens the app, logs in, starts the booklet, loads its content and sets the test running, like a test taker
     starting a test. Returns the headers for further requests, the test number and the units of the booklet.
+    Reports the whole time a test taker waits until the test runs as 'Test start (total)'.
     """
+    started = time.perf_counter()
+    try:
+        result = run_test_start(user)
+    except Exception:
+        report_test_start(user, started, failed=True)
+        raise
+    report_test_start(user, started, failed=False)
+    return result
+
+
+def run_test_start(user) -> tuple[dict, str, list[tuple[str, str]]]:
     options = user.environment.parsed_options
     load_app(user)
     token, group_token = get_tokens(user, options)
@@ -193,3 +205,11 @@ def start_test(user) -> tuple[dict, str, list[tuple[str, str]]]:
     send_request(user, 'PATCH', f'/api/test/{test_number}/state', 'patchTestState', options.retries,
                  headers=headers, json=[{'key': 'CONTROLLER', 'content': 'RUNNING', 'timeStamp': now_ms()}])
     return headers, test_number, units
+
+
+def report_test_start(user, started: float, failed: bool):
+    """Reports the test start to Locust like a request, so it gets its own row in the statistics."""
+    user.environment.events.request.fire(
+        request_type='START', name='Test start (total)', response_time=(time.perf_counter() - started) * 1000,
+        response_length=0, exception=Exception('Test start did not finish') if failed else None, context={}
+    )
