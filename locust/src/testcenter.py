@@ -1,5 +1,8 @@
 """Requests to the Testcenter that the user classes in locustfile.py share."""
 import json
+import time
+from html.parser import HTMLParser
+from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 import gevent
@@ -11,6 +14,10 @@ import settings  # noqa: F401 - registers the options of the test scripts
 FRONTEND_RETRY_DELAYS = [0.05, 0.5, 1, 2]
 # The frontend does not repeat requests that failed with these status codes
 NON_RETRYABLE_STATUS_CODES = (401, 403)
+
+
+def now_ms() -> int:
+    return time.time_ns() // 1_000_000
 
 
 def get_retry_delay(attempt: int) -> float:
@@ -40,13 +47,48 @@ def send_request(user, method: str, path: str, name: str, retries: int, **kwargs
         gevent.sleep(get_retry_delay(attempt))
 
 
-# Login and test start happen before the test runs, where the frontend does not repeat requests
-def get_tokens(user, options) -> tuple[str, str]:
-    username = options.username
-    if options.increment_user_id:
-        username += str(user.id)
+# The frontend repeats failed requests only on its test page (route /t, see retry.interceptor.ts).
+# The app, login and test start are loaded before that page opens, so these requests are sent only once.
 
-    data = json.dumps({'name': username, 'password': options.password})
+
+class AppFileParser(HTMLParser):
+    """Collects the files that index.html references: scripts, styles, icons and the manifest."""
+
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        url = attrs.get('src') if tag == 'script' else attrs.get('href') if tag == 'link' else None
+        if url and '://' not in url:
+            self.paths.append(urljoin('/', url))
+
+
+def load_app(user):
+    """
+    Loads the frontend like a browser opening the Testcenter: index.html, the files it references and the
+    configuration that app.component.ts requests. Files the app loads lazily later on are not included.
+    """
+    response = send_request(user, 'GET', '/', 'App: index.html', 0)
+    if response is None:
+        raise StopUser()
+    parser = AppFileParser()
+    parser.feed(response.text)
+    for path in parser.paths:
+        send_request(user, 'GET', path, f'App: {path}', 0)
+    send_request(user, 'GET', '/api/system/config', 'getSystemConfig', 0)
+    send_request(user, 'GET', '/api/sys-check-mode', 'getSysCheckMode', 0)
+
+
+def get_username(user, options) -> str:
+    if options.increment_user_id:
+        return options.username + str(user.id)
+    return options.username
+
+
+def get_tokens(user, options) -> tuple[str, str]:
+    data = json.dumps({'name': get_username(user, options), 'password': options.password})
     response = send_request(user, 'PUT', '/api/session/login', 'putSessionLogin', 0, data=data)
     if response is None:
         raise StopUser()
@@ -70,23 +112,23 @@ def get_test(user, headers, test_number, options) -> dict:
     return response.json()
 
 
-
 def get_units(booklet_xml: str) -> list[tuple[str, str]]:
     """Returns the units of a booklet in order as (id, alias), including the units inside testlets."""
     units = ElementTree.fromstring(booklet_xml).iter('Unit')
     return [(unit.attrib['id'], unit.get('alias', unit.attrib['id'])) for unit in units]
 
 
-def load_test_content(user, headers, group_token, test_number, test_data):
+def load_test_content(user, headers, group_token, test_number, test_data, units):
     """
     Loads the units, players and unit files of a started test in the order of the Testcenter frontend
     (test-loader.service.ts): first unit data and players unit by unit, then coding schemes and definitions.
+    Then reports that loading is complete, as the frontend does.
     """
     retries = user.environment.parsed_options.retries
     file_path = f"/fs/file/{group_token}/ws_{test_data['workspaceId']}/"
     players = set()
     queue = []
-    for unit_id, alias in get_units(test_data['xml']):
+    for unit_id, alias in units:
         files = test_data['resources'][unit_id.upper()]
         definition = files.get('isDefinedBy', [])[:1]
         queue += files.get('usesScheme', [])[:1] + definition
@@ -102,3 +144,24 @@ def load_test_content(user, headers, group_token, test_number, test_data):
 
     for file in queue:
         send_request(user, 'GET', file_path + file, f'File: {file}', retries)
+
+    send_request(user, 'PUT', f'/api/test/{test_number}/log', 'putTestLog', retries, headers=headers,
+                 json=[{'key': 'LOADCOMPLETE', 'content': '', 'timeStamp': now_ms()}])
+
+
+def start_test(user) -> tuple[dict, str, list[tuple[str, str]]]:
+    """
+    Opens the app, logs in, starts the booklet, loads its content and sets the test running, like a test taker
+    starting a test. Returns the headers for further requests, the test number and the units of the booklet.
+    """
+    options = user.environment.parsed_options
+    load_app(user)
+    token, group_token = get_tokens(user, options)
+    headers = {'AuthToken': token}
+    test_number = put_test(user, headers, options)
+    test_data = get_test(user, headers, test_number, options)
+    units = get_units(test_data['xml'])
+    load_test_content(user, headers, group_token, test_number, test_data, units)
+    send_request(user, 'PATCH', f'/api/test/{test_number}/state', 'patchTestState', options.retries,
+                 headers=headers, json=[{'key': 'CONTROLLER', 'content': 'RUNNING', 'timeStamp': now_ms()}])
+    return headers, test_number, units

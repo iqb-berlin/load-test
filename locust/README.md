@@ -19,15 +19,20 @@
 - `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
   As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
   A user whose login, test start or test loading fails stops.
-- `navigation-unit-id` and `navigation-unit-alias` select the unit `WorkUser` works on (default: `UNIT.SAMPLE` with alias `an_alias` from the sample data).
-  `navigation-tls-ca` is a CA file that `WorkUser` verifies the server certificate with.
+- `navigation-tls-ca` is a CA file that `WorkUser` verifies the server certificate with.
 - Locust's own settings, e.g. `locustfile`, `users`, `spawn-rate` and `run-time`, are described in the [Locust documentation](https://docs.locust.io/en/stable/configuration.html).
 
 # User Classes
 `src/locustfile.py` has one user class per usage profile. `src/testcenter.py` holds the requests they share.
 - `VersionUser` only requests the Testcenter version, as a baseline.
-- `StartUser` logs in, starts the booklet and loads all units and their files once per user, like a group of test takers starting at the same time.
-- `WorkUser` starts the booklet like `StartUser` and then keeps changing unit and test states and saving responses, like test takers working on a booklet.
+- `StartUser` starts the test once per user, like a group of test takers starting at the same time:
+  it loads the app (`index.html`, the files it references and the app configuration), logs in, starts the booklet,
+  loads all units and their files, reports that loading is complete and sets the test running.
+  Files the app only loads later on are not included. On a local dev stack the app is served by the development server, so its timings differ from a production server.
+- `WorkUser` starts the test like `StartUser` and then, about every 5 seconds, either saves an answer, like the frontend does while a test taker works,
+  or moves on to the next unit. The task weights make it save 11 answers per unit on average.
+  It goes through the units of the booklet in order, sends the unit state when entering a unit, and starts over after the last unit.
+  Each answer is different per test taker, unit and save, e.g. `testuser3|UNIT.SAMPLE|7`.
 
 # Running Locust
 - Create a Python virtual environment and install the dependencies. On Debian this needs the package `python3-venv`.
