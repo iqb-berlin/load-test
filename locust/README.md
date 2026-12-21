@@ -14,12 +14,7 @@
       E.g. if `username` is `testuser`, the users must be named `testuser1`, `testuser2`, etc.
       Here the mode can be set to `run-hot-restart` or `run-hot-reload` in the Testtakers.xml.
 - `booklet-name` is the Id of the booklet to be used. The booklet MUST NOT be assigned an attribute `code` in the Testtakers.xml.
-  This booklet must exist in the workspace.
-- `workspace` is the workspace to be used.
-- `resource-dir` expects a directory, with 2 files present:
-    - resources.txt and units.txt
-    - These contain all the files that the program needs to download, each file on a new line. These files must exist in the workspace.
-    - resources.txt and units.txt may be empty to skip loading the type of resource.
+  The scripts load its units and their files in the same order as the Testcenter frontend, using the file list the Testcenter returns when the test starts.
 - `timeout` is the time in seconds after which a request counts as failed.
 - `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
   As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.

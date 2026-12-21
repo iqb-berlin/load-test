@@ -4,7 +4,7 @@ Locust reads them like its own options: from locust.conf, a file given with --co
 """
 from locust import events
 
-REQUIRED = ('host', 'username', 'booklet_name', 'workspace', 'resource_dir')
+REQUIRED = ('host', 'username', 'booklet_name')
 
 
 @events.init_command_line_parser.add_listener
@@ -14,8 +14,6 @@ def add_options(parser):
     parser.add_argument('--increment-user-id', action='store_true',
                         help='Append a number starting from 1 to the username for each user')
     parser.add_argument('--booklet-name', default='', help='Id of the booklet to start')
-    parser.add_argument('--workspace', default='', help='Id of the workspace')
-    parser.add_argument('--resource-dir', default='', help='Directory with units.txt and resources.txt')
     parser.add_argument('--retries', type=int, default=4, help='How often a failed request is repeated')
     parser.add_argument('--timeout', type=float, default=60, help='Seconds after which a request counts as failed')
     parser.add_argument('--navigation-unit-id', default='UNIT.SAMPLE', help='Unit the navigation scripts use')

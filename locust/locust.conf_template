@@ -6,8 +6,6 @@ password=
 # Append a number starting from 1 to the username for each user (testuser1, testuser2, ...)
 increment-user-id=false
 booklet-name=BOOKLET.SAMPLE-1
-workspace=ws_1
-resource-dir=./resource/test-no-pw/
 # How often a failed request is repeated, and seconds after which a request counts as failed
 retries=4
 timeout=60

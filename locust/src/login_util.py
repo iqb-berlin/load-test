@@ -60,9 +60,10 @@ def put_test(user, headers, options) -> str:
     return response.content.decode('utf-8')
 
 
-def get_test(user, headers, test_number, options) -> None:
+def get_test(user, headers, test_number, options) -> dict:
     response = send_request(user, 'GET', f'/api/test/{test_number}', 'GetTest', options.retries,
                             headers=headers)
     if response is None:
         raise StopUser()
+    return response.json()
 
