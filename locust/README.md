@@ -19,15 +19,15 @@
 - `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
   As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
   A user whose login, test start or test loading fails stops.
-- `navigation-unit-id` and `navigation-unit-alias` select the unit the navigation scripts work on (default: `UNIT.SAMPLE` with alias `an_alias` from the sample data).
-  `navigation-tls-ca` is a CA file that `src/start_and_navigate.py` verifies the server certificate with.
+- `navigation-unit-id` and `navigation-unit-alias` select the unit `WorkUser` works on (default: `UNIT.SAMPLE` with alias `an_alias` from the sample data).
+  `navigation-tls-ca` is a CA file that `WorkUser` verifies the server certificate with.
 - Locust's own settings, e.g. `locustfile`, `users`, `spawn-rate` and `run-time`, are described in the [Locust documentation](https://docs.locust.io/en/stable/configuration.html).
 
-# Test Scripts
-- `src/minimal.py` only requests the Testcenter version, as a baseline.
-- `src/start_test.py` logs in, starts the booklet and loads all units and resources once per user, like a group of test takers starting at the same time.
-- `src/unit_navigation.py` logs in once per user and then keeps changing unit and test states and saving responses, like test takers working on a booklet.
-- `src/start_and_navigate.py` combines both: it starts the booklet like `start_test.py` and then navigates like `unit_navigation.py`.
+# User Classes
+`src/locustfile.py` has one user class per usage profile. `src/testcenter.py` holds the requests they share.
+- `VersionUser` only requests the Testcenter version, as a baseline.
+- `StartUser` logs in, starts the booklet and loads all units and their files once per user, like a group of test takers starting at the same time.
+- `WorkUser` starts the booklet like `StartUser` and then keeps changing unit and test states and saving responses, like test takers working on a booklet.
 
 # Running Locust
 - Create a Python virtual environment and install the dependencies. On Debian this needs the package `python3-venv`.
@@ -37,15 +37,16 @@
   source venv/bin/activate
   pip install -r requirements.txt
   ```
-- Run `locust` in the `locust` directory. It starts the script set as `locustfile` in `locust.conf` in headless mode.
-- To run another script, add `-f`, e.g. `locust -f src/unit_navigation.py`
+- Run `locust` in the `locust` directory, followed by the user classes to use, e.g. `locust StartUser`. It runs headless as set in `locust.conf`.
+- Without a user class, Locust runs all classes at once, splitting the users between them. Locust cannot read the user classes from `locust.conf`.
+- `locust --list` shows the available user classes.
 
 ## Web UI with login
 Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.
 To protect it with a username and password, `src/web_auth.py` adds a login page:
 - Copy `locust-ui.conf_template` as `locust-ui.conf`, set `web-login-password` and restrict the file with `chmod 600 locust-ui.conf`. Git ignores this file.
 - Start the web UI with `locust --config locust-ui.conf`. The settings from `locust.conf` still apply unless `locust-ui.conf` overrides them.
-- To run another test script, override the locustfile and keep `src/web_auth.py`, e.g. `locust --config locust-ui.conf -f src/start_and_navigate.py,src/web_auth.py`
+- The UI lets you pick the user classes before starting a test.
 - Locust refuses to start with `--web-login` if the username or password is missing or empty.
 - The UI uses plain HTTP, so the password is sent unencrypted. Only use it in a trusted network.
 - Every start of Locust ends all existing logins.
@@ -55,7 +56,7 @@ To protect it with a username and password, `src/web_auth.py` adds a login page:
 - If you want to quickly test a new user/spawn-rate/iteration setup, use the CLI arguments `--users (-u)`, `spawn-rate (-r)` to override the settings in `locust.conf` 
 
 ## Spike Testing
-- When you want to declare a number of users that should be generated and run at once, set `users` and `spawn-rate` to the same number and run the test with the `--iterations <number>` or `-i <number>` flag with the same number as argument, e.g. `locust -f src/minimal.py -i 1000`
+- When you want to declare a number of users that should be generated and run at once, set `users` and `spawn-rate` to the same number and run the test with the `--iterations <number>` or `-i <number>` flag with the same number as argument, e.g. `locust VersionUser -i 1000`
 
 ## Distribute the load generation
 - When testing a lot of users, one process may not be able to generate the load. `locust --processes <number>` starts that many worker processes on the same machine. `locust --processes -1` starts one per CPU core.

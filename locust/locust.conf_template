@@ -11,7 +11,7 @@ retries=4
 timeout=60
 
 # Locust
-locustfile=src/start_test.py
+locustfile=src/locustfile.py
 users=100
 spawn-rate=100
 run-time=5m
