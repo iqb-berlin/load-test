@@ -1,46 +1,33 @@
 import json
 import time
-from jsonschema import validate
 from locust import HttpUser, task, run_single_user, between
 from locust.exception import StopUser
 import login_util
 
-# Module Definitions
-config = {}
 global_id = 1
 
-def load_config_file():
-    global config # Declare config as global to modify it in this scope, for reading not necessary
-
-    with open('config.json', 'r') as file:
-        config = json.load(file)
-        validate(config, login_util.config_schema)
-
-# Module initialisation
-load_config_file()  # call this function on module level for class to attribute "host" to access it at class definition time
-
 class NavigationUser(HttpUser):
-    host = config['hostname']
-    timeout = config['timeout']
     wait_time = between(0.5,3)
-    unit_id = 'UNIT.SAMPLE'
-    unit_alias = 'an_alias'
 
     def __init__(self, *args, **kwargs):
         global global_id
         self.id = global_id
         global_id += 1
         super().__init__(*args, **kwargs)
+        self.options = self.environment.parsed_options
+        self.timeout = self.options.timeout
+        self.unit_id = self.options.navigation_unit_id
+        self.unit_alias = self.options.navigation_unit_alias
 
     def on_start(self) -> None:
         print('global id ', self.id)
 
-        token, groupToken = login_util.get_tokens(self, config)
+        token, groupToken = login_util.get_tokens(self, self.options)
         self.headers = {'AuthToken': token}
 
-        self.test_number = login_util.put_test(self, self.headers, config)
+        self.test_number = login_util.put_test(self, self.headers, self.options)
 
-        login_util.get_test(self, self.headers, self.test_number, config)
+        login_util.get_test(self, self.headers, self.test_number, self.options)
         self.initialize_navigation()
 
     def initialize_navigation(self):
@@ -160,11 +147,11 @@ class NavigationUser(HttpUser):
 
         unit_state = login_util.send_request(
             self, 'PATCH', f"/api/test/{self.test_number}/unit/{self.unit_alias}/state", 'moveToUnit',
-            config['retries'], headers=self.headers, json=newUnitState
+            self.options.retries, headers=self.headers, json=newUnitState
         )
 
         login_util.send_request(self, 'PATCH', f"/api/test/{self.test_number}/state", 'moveToTest',
-                                config['retries'], headers=self.headers, data=json.dumps(newTestState))
+                                self.options.retries, headers=self.headers, data=json.dumps(newTestState))
         return unit_state is not None
 
     @task(3)
@@ -179,7 +166,7 @@ class NavigationUser(HttpUser):
         }
 
         login_util.send_request(self, 'PUT', f"/api/test/{self.test_number}/unit/{self.unit_alias}/response",
-                                'putResponse', config['retries'], headers=self.headers, json=newResponse)
+                                'putResponse', self.options.retries, headers=self.headers, json=newResponse)
 
 
 if __name__ == "__main__":

@@ -1,21 +1,22 @@
 # Preparation
-- Copy your own version of `config.json_template` and `locust.conf_template` as `config.json` and `locust.conf` and configure them to your liking. Git ignores these files.
-- The templates are set up for a Testcenter on localhost with its sample data.
-- `config.json` handles arguments for the load scripts. `locust.conf` handles the Locust framework settings.
+- Copy `locust.conf_template` as `locust.conf` and configure it to your liking. Git ignores this file.
+- The template is set up for a Testcenter on localhost with its sample data.
+- `locust.conf` holds the settings of the Testcenter under test and of Locust itself. Locust reads it from the directory it is started in.
+- Every setting can also be given on the command line, e.g. `--username testuser`, which overrides `locust.conf`.
+  Locust's `--help` does not list the settings of the test scripts, because it is printed before the scripts are loaded.
 
-## Config and Resources
-Configure test parameters in `config.json`. The scripts read it from the directory `locust` is started in.
-- `hostname` is the hostname of the Testcenter. Specify with 'http://' or 'https://', even for localhost.
+## Settings
+- `host` is the address of the Testcenter. Specify with 'http://' or 'https://', even for localhost.
 - `username` and `password` are the credentials for the Testcenter.
-- `increment_user_id` makes the username differ for each simulated user. An incremented number is appended to the username.
+- `increment-user-id` makes the username differ for each simulated user. An incremented number is appended to the username.
     - If set to false all users use the same login, meaning that the user MUST be of type `run-hot-restart` in the Testtakers.xml
     - If set to true, the tested users must have the same name-prefix as given in `username` with a number appended, starting from 1.
       E.g. if `username` is `testuser`, the users must be named `testuser1`, `testuser2`, etc.
       Here the mode can be set to `run-hot-restart` or `run-hot-reload` in the Testtakers.xml.
-- `booklet_name` is the Id of the booklet to be used. The booklet MUST NOT be assigned an attribute `code` in the Testtakers.xml.
+- `booklet-name` is the Id of the booklet to be used. The booklet MUST NOT be assigned an attribute `code` in the Testtakers.xml.
   This booklet must exist in the workspace.
 - `workspace` is the workspace to be used.
-- `resource_dir` expects a directory, with 2 files present:
+- `resource-dir` expects a directory, with 2 files present:
     - resources.txt and units.txt
     - These contain all the files that the program needs to download, each file on a new line. These files must exist in the workspace.
     - resources.txt and units.txt may be empty to skip loading the type of resource.
@@ -23,7 +24,9 @@ Configure test parameters in `config.json`. The scripts read it from the directo
 - `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
   As in the frontend, login and test start are not repeated, and neither are requests that failed with 401 or 403.
   A user whose login, test start or test loading fails stops.
-- `file_service_mode` selects how resources are loaded. Keep it `true`: current Testcenter versions only serve resources through the file service.
+- `navigation-unit-id` and `navigation-unit-alias` select the unit the navigation scripts work on (default: `UNIT.SAMPLE` with alias `an_alias` from the sample data).
+  `navigation-tls-ca` is a CA file that `src/start_and_navigate.py` verifies the server certificate with.
+- Locust's own settings, e.g. `locustfile`, `users`, `spawn-rate` and `run-time`, are described in the [Locust documentation](https://docs.locust.io/en/stable/configuration.html).
 
 # Test Scripts
 - `src/minimal.py` only requests the Testcenter version, as a baseline.

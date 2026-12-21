@@ -1,5 +1,19 @@
-locustfile=src/start_test.py
+# Copy to locust.conf. Settings given on the command line override the ones here.
+# Testcenter
+host=http://localhost
+username=test-no-pw
+password=
+# Append a number starting from 1 to the username for each user (testuser1, testuser2, ...)
+increment-user-id=false
+booklet-name=BOOKLET.SAMPLE-1
+workspace=ws_1
+resource-dir=./resource/test-no-pw/
+# How often a failed request is repeated, and seconds after which a request counts as failed
+retries=4
+timeout=60
 
+# Locust
+locustfile=src/start_test.py
 users=100
 spawn-rate=100
 run-time=5m
