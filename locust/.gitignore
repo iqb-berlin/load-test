@@ -4,3 +4,4 @@ locust.conf
 locust-ui.conf
 venv/
 .venv/
+loadtest-testtakers.xml

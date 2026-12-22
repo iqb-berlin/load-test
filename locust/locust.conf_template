@@ -1,10 +1,10 @@
 # Copy to locust.conf. Settings given on the command line override the ones here.
 # Testcenter
 host=http://localhost
-username=test-no-pw
+# Each user logs in with this name and a number: loadtest1, loadtest2, ...
+# Create the accounts with scripts/generate_testtakers.py
+username=loadtest
 password=
-# Append a number starting from 1 to the username for each user (testuser1, testuser2, ...)
-increment-user-id=false
 booklet-name=BOOKLET.SAMPLE-1
 # How often a failed request is repeated, and seconds after which a request counts as failed
 retries=4

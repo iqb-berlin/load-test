@@ -9,10 +9,9 @@ REQUIRED = ('host', 'username', 'booklet_name')
 
 @events.init_command_line_parser.add_listener
 def add_options(parser):
-    parser.add_argument('--username', default='', help='Login name of the test takers')
+    parser.add_argument('--username', default='',
+                        help='Login name of the test takers without the number: loadtest for loadtest1, loadtest2, ...')
     parser.add_argument('--password', default='', is_secret=True, help='Password of the test takers')
-    parser.add_argument('--increment-user-id', action='store_true',
-                        help='Append a number starting from 1 to the username for each user')
     parser.add_argument('--booklet-name', default='', help='Id of the booklet to start')
     parser.add_argument('--retries', type=int, default=4, help='How often a failed request is repeated')
     parser.add_argument('--timeout', type=float, default=60, help='Seconds after which a request counts as failed')

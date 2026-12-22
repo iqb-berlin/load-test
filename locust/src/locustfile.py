@@ -2,18 +2,11 @@
 User classes for the different usage profiles of the Testcenter. Locust runs all of them unless the classes are
 named on the command line, e.g. `locust StartUser`.
 """
-import itertools
 import json
-import logging
 
 from locust import FastHttpUser, HttpUser, task, between, constant
-from locust.exception import StopUser
-from locust.runners import WorkerRunner
 
 import testcenter
-
-logger = logging.getLogger(__name__)
-user_ids = itertools.count(1)
 
 
 class VersionUser(FastHttpUser):
@@ -32,8 +25,10 @@ class StartUser(FastHttpUser):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.id = next(user_ids)
         self.timeout = self.environment.parsed_options.timeout
+
+    def on_start(self):
+        self.username = testcenter.get_next_username(self.environment)
 
     @task
     def start_test(self):
@@ -50,24 +45,14 @@ class WorkUser(HttpUser):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.id = next(user_ids)
         self.options = self.environment.parsed_options
         self.timeout = self.options.timeout
         self.save_count = 0
         self.unit_index = -1
 
     def on_start(self):
-        options = self.options
-        runner = self.environment.runner
-        if options.increment_user_id and isinstance(runner, WorkerRunner):
-            worker_count = options.processes or options.expect_workers
-            if not worker_count or runner.worker_index >= worker_count:
-                logger.error("Set the worker count to match the workers when using numbered accounts.")
-                raise StopUser()
-            self.id = (self.id - 1) * worker_count + runner.worker_index + 1
-
-        self.client.verify = options.navigation_tls_ca or True
-        self.username = testcenter.get_username(self, options)
+        self.client.verify = self.options.navigation_tls_ca or True
+        self.username = testcenter.get_next_username(self.environment)
         self.headers, self.test_number, self.units = testcenter.start_test(self)
         self.next_unit()
 

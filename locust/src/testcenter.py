@@ -1,5 +1,7 @@
 """Requests to the Testcenter that the user classes in locustfile.py share."""
+import itertools
 import json
+import logging
 import time
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -8,9 +10,14 @@ from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 import gevent
+from locust import events
 from locust.exception import StopUser
+from locust.runners import WorkerRunner
 
 import settings  # noqa: F401 - registers the options of the test scripts
+
+logger = logging.getLogger(__name__)
+user_numbers = itertools.count(1)
 
 # Delays in seconds before each retry, as in the retry interceptor of the Testcenter frontend
 FRONTEND_RETRY_DELAYS = [0.05, 0.5, 1, 2]
@@ -109,14 +116,33 @@ def load_app(user):
     send_request(user, 'GET', '/api/sys-check-mode', 'getSysCheckMode', 0)
 
 
-def get_username(user, options) -> str:
-    if options.increment_user_id:
-        return options.username + str(user.id)
-    return options.username
+@events.test_start.add_listener
+def reset_user_numbers(**_kwargs):
+    """Starts with the first account again when the web UI starts another run in the same process."""
+    global user_numbers
+    user_numbers = itertools.count(1)
+
+
+def get_next_username(environment) -> str:
+    """
+    Returns the next numbered account: the username setting with a number appended, starting from 1.
+    With several worker processes each worker counts for itself, so they take turns: with 4 workers, the first
+    uses 1, 5, 9, ... and the second 2, 6, 10, ...
+    """
+    options = environment.parsed_options
+    runner = environment.runner
+    number = next(user_numbers)
+    if isinstance(runner, WorkerRunner):
+        worker_count = options.processes or options.expect_workers
+        if not worker_count or runner.worker_index >= worker_count:
+            logger.error('Set the worker count to match the workers, so that every user gets its own account.')
+            raise StopUser()
+        number = (number - 1) * worker_count + runner.worker_index + 1
+    return f'{options.username}{number}'
 
 
 def get_tokens(user, options) -> tuple[str, str]:
-    data = json.dumps({'name': get_username(user, options), 'password': options.password})
+    data = json.dumps({'name': user.username, 'password': options.password})
     response = send_request(user, 'PUT', '/api/session/login', 'putSessionLogin', 0, data=data)
     if response is None:
         raise StopUser()

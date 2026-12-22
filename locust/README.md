@@ -1,18 +1,23 @@
 # Preparation
 - Copy `locust.conf_template` as `locust.conf` and configure it to your liking. Git ignores this file.
-- The template is set up for a Testcenter on localhost with its sample data.
+- The template is set up for a Testcenter on localhost with its sample data and generated accounts.
 - `locust.conf` holds the settings of the Testcenter under test and of Locust itself. Locust reads it from the directory it is started in.
-- Every setting can also be given on the command line, e.g. `--username testuser`, which overrides `locust.conf`.
+- Every setting can also be given on the command line, e.g. `--users 50`, which overrides `locust.conf`.
   Locust's `--help` does not list the settings of the test scripts, because it is printed before the scripts are loaded.
+
+## Test taker accounts
+Every simulated user logs in with its own account. Create the accounts once per Testcenter and booklet:
+- Run `python3 scripts/generate_testtakers.py <number of accounts> <booklet id>` in the `locust` directory,
+  e.g. `python3 scripts/generate_testtakers.py 500 BOOKLET.SAMPLE-1`. It writes `loadtest-testtakers.xml`, which Git ignores.
+- Upload the file in the admin area of the Testcenter to the workspace that holds the booklet.
+- Create at least as many accounts as `users`. With several worker processes, add one more per process, because some numbers may be skipped.
+- The accounts have the mode `run-hot-restart`: every login starts a new test, so they can be used for any number of runs.
 
 ## Settings
 - `host` is the address of the Testcenter. Specify with 'http://' or 'https://', even for localhost.
-- `username` and `password` are the credentials for the Testcenter.
-- `increment-user-id` makes the username differ for each simulated user. An incremented number is appended to the username.
-    - If set to false all users use the same login, meaning that the user MUST be of type `run-hot-restart` in the Testtakers.xml
-    - If set to true, the tested users must have the same name-prefix as given in `username` with a number appended, starting from 1.
-      E.g. if `username` is `testuser`, the users must be named `testuser1`, `testuser2`, etc.
-      Here the mode can be set to `run-hot-restart` or `run-hot-reload` in the Testtakers.xml.
+- `username` is the login name without its number. Each simulated user appends its own number, starting from 1:
+  `loadtest` stands for `loadtest1`, `loadtest2`, etc. See [Test taker accounts](#test-taker-accounts).
+- `password` is the password of all accounts. The generated accounts have none.
 - `booklet-name` is the Id of the booklet to be used. The booklet MUST NOT be assigned an attribute `code` in the Testtakers.xml.
   The scripts load its units and their files in the same order as the Testcenter frontend, using the file list the Testcenter returns when the test starts.
 - `timeout` is the time in seconds after which a request counts as failed.
@@ -32,7 +37,7 @@
 - `WorkUser` starts the test like `StartUser` and then, about every 5 seconds, either saves an answer, like the frontend does while a test taker works,
   or moves on to the next unit. The task weights make it save 11 answers per unit on average.
   It goes through the units of the booklet in order, sends the unit state when entering a unit, and starts over after the last unit.
-  Each answer is different per test taker, unit and save, e.g. `testuser3|UNIT.SAMPLE|7`.
+  Each answer is different per test taker, unit and save, e.g. `loadtest3|UNIT.SAMPLE|7`.
 
 # Running Locust
 - Create a Python virtual environment and install the dependencies. On Debian this needs the package `python3-venv`.
