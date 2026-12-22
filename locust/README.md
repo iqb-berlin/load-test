@@ -64,6 +64,29 @@ The report of Locust shows which answers the Testcenter confirmed, but not wheth
 - Worker processes on other machines write their own file there. Check each of them with `--file <path>`.
 - The script cannot log in if the Testcenter has brute force protection turned on for admins.
 
+## Monitoring the server
+`scripts/monitor.sh` shows how hard the server of the Testcenter is working during a run. It runs on that server and prints a CSV line every 5 seconds:
+CPU, memory and network of the whole server, the database connections, and the CPU and memory of each container.
+
+Set it up once per server. It needs access to Docker, which is why it runs as the user of the Testcenter, here `iqb`:
+- Copy the script to the server and install it as root: `sudo install -D -o root -g root -m 755 monitor.sh /opt/loadtest/monitor.sh`.
+  Only root may be able to change the files in this directory, because access to Docker is as powerful as root.
+- Allow the SSH user, here `loadtest`, to run it. Add this line with `sudo visudo -f /etc/sudoers.d/loadtest`:
+  ```
+  loadtest ALL=(iqb) NOPASSWD: /opt/loadtest/*
+  ```
+
+Start it on your machine shortly before Locust, with the number of seconds to measure. `tee` shows the values and saves them:
+```
+ssh loadtest@<server> sudo -u iqb /opt/loadtest/monitor.sh 600 | tee server-load.csv
+```
+- For a Testcenter on your own machine, run `scripts/monitor.sh 600 | tee server-load.csv`. The network values don't include connections to localhost.
+- The CPU of the whole server is at most 100 %. For containers, 100 % is one CPU core, as in `docker stats`. The number of cores is printed at the start.
+- `iowait` is time spent waiting for the disk, `steal` is time taken by other virtual machines on the same host.
+- `timestamp` has the same format as in the CSV files that Locust writes with `csv` and `csv-full-history`.
+- At the end it reports whether containers stopped or restarted.
+- The numbers have a decimal point. When opening the file with a German Excel or LibreOffice, import it with the language English.
+
 ## Web UI with login
 Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.
 To protect it with a username and password, `src/web_auth.py` adds a login page:
