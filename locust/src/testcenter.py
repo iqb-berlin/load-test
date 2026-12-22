@@ -5,6 +5,7 @@ import logging
 import time
 from collections.abc import Callable
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 from xml.etree import ElementTree
@@ -18,6 +19,8 @@ import settings  # noqa: F401 - registers the options of the test scripts
 
 logger = logging.getLogger(__name__)
 user_numbers = itertools.count(1)
+
+ANSWERS_FILE = Path('confirmed-answers.jsonl')
 
 # Delays in seconds before each retry, as in the retry interceptor of the Testcenter frontend
 FRONTEND_RETRY_DELAYS = [0.05, 0.5, 1, 2]
@@ -147,6 +150,7 @@ def get_tokens(user, options) -> tuple[str, str]:
     if response is None:
         raise StopUser()
     session = response.json()
+    user.group_label = session['groupLabel']
     return session['token'], session['groupToken']
 
 
@@ -226,6 +230,7 @@ def run_test_start(user) -> tuple[dict, str, list[tuple[str, str]]]:
     headers = {'AuthToken': token}
     test_number = put_test(user, headers, options)
     test_data = get_test(user, headers, test_number, options)
+    user.workspace_id = test_data['workspaceId']
     units = get_units(test_data['xml'])
     load_test_content(user, headers, group_token, test_number, test_data, units)
     send_request(user, 'PATCH', f'/api/test/{test_number}/state', 'patchTestState', options.retries,
@@ -239,3 +244,23 @@ def report_test_start(user, started: float, failed: bool):
         request_type='START', name='Test start (total)', response_time=(time.perf_counter() - started) * 1000,
         response_length=0, exception=Exception('Test start did not finish') if failed else None, context={}
     )
+
+
+@events.test_start.add_listener
+def delete_confirmed_answers(environment, **_kwargs):
+    """Deletes the file of the last run. With several processes the master does this before the workers start."""
+    if not isinstance(environment.runner, WorkerRunner):
+        ANSWERS_FILE.unlink(missing_ok=True)
+
+
+def write_confirmed_answers(user):
+    """
+    Adds a line with the last answer per unit that the Testcenter confirmed, for scripts/check_answers.py.
+    All processes add to the same file.
+    """
+    if not user.confirmed_answers:
+        return
+    line = json.dumps({'host': user.host, 'workspaceId': user.workspace_id, 'groupLabel': user.group_label,
+                       'username': user.username, 'testNumber': user.test_number, 'answers': user.confirmed_answers})
+    with ANSWERS_FILE.open('a', encoding='utf-8') as file:
+        file.write(line + '\n')

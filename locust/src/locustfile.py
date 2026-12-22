@@ -48,6 +48,7 @@ class WorkUser(HttpUser):
         self.options = self.environment.parsed_options
         self.timeout = self.options.timeout
         self.save_count = 0
+        self.confirmed_answers = {}
         self.unit_index = -1
 
     def on_start(self):
@@ -56,21 +57,27 @@ class WorkUser(HttpUser):
         self.headers, self.test_number, self.units = testcenter.start_test(self)
         self.next_unit()
 
+    def on_stop(self):
+        testcenter.write_confirmed_answers(self)
+
     @task(11)
     def save_answer(self):
         unit_id, alias = self.units[self.unit_index]
         self.save_count += 1
-        # A distinct value per test taker, unit and save, so that the saved answers can be checked afterwards
+        # A distinct value per test, unit and save, so that scripts/check_answers.py can find it afterwards
         answers = [{'id': 'load-test', 'status': 'VALUE_CHANGED',
-                    'value': f'{self.username}|{alias}|{self.save_count}'}]
+                    'value': f'{self.username}|{self.test_number}|{alias}|{self.save_count}'}]
         new_response = {
             'dataParts': {'answers': json.dumps(answers)},
             'originalUnitId': unit_id,
             'responseType': 'iqb-standard@1.3',
             'timeStamp': testcenter.now_ms()
         }
-        testcenter.send_request(self, 'PUT', f"/api/test/{self.test_number}/unit/{alias}/response",
-                                'putResponse', self.options.retries, headers=self.headers, json=new_response)
+        response = testcenter.send_request(self, 'PUT', f"/api/test/{self.test_number}/unit/{alias}/response",
+                                           'putResponse', self.options.retries, headers=self.headers,
+                                           json=new_response)
+        if response is not None:
+            self.confirmed_answers[alias] = self.save_count
 
     @task(1)
     def next_unit(self):

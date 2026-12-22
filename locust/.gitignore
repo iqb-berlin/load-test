@@ -5,3 +5,4 @@ locust-ui.conf
 venv/
 .venv/
 loadtest-testtakers.xml
+confirmed-answers.jsonl

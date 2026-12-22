@@ -37,7 +37,8 @@ Every simulated user logs in with its own account. Create the accounts once per 
 - `WorkUser` starts the test like `StartUser` and then, about every 5 seconds, either saves an answer, like the frontend does while a test taker works,
   or moves on to the next unit. The task weights make it save 11 answers per unit on average.
   It goes through the units of the booklet in order, sends the unit state when entering a unit, and starts over after the last unit.
-  Each answer is different per test taker, unit and save, e.g. `loadtest3|UNIT.SAMPLE|7`.
+  Each answer is different per test taker, unit and save, e.g. `loadtest3|172|UNIT.SAMPLE|7` with the test number 172.
+  See [Checking the answers](#checking-the-answers) for how to check afterwards that they were saved.
 
 # Running Locust
 - Create a Python virtual environment and install the dependencies. On Debian this needs the package `python3-venv`.
@@ -52,6 +53,16 @@ Every simulated user logs in with its own account. Create the accounts once per 
 - `locust --list` shows the available user classes.
 - Failures or stopped users mean the Testcenter did not cope with the load. A user that cannot start the test stops and is not replaced.
   Empty downloads and error pages instead of files count as failures too.
+
+## Checking the answers
+The report of Locust shows which answers the Testcenter confirmed, but not whether it really has them. To check that after a run of `WorkUser`:
+- Run `python3 scripts/check_answers.py <admin name>` in the directory Locust was started in. The admin needs read access to the workspace.
+  The script asks for the password, or takes it from the environment variable `TESTCENTER_ADMIN_PASSWORD`.
+- It compares `confirmed-answers.jsonl` with the response report of the Testcenter and lists answers that are missing or outdated.
+  Locust writes this file at the end of a run. The next run deletes it.
+- The Testcenter keeps only the last answer per test and unit, so only these are checked.
+- Worker processes on other machines write their own file there. Check each of them with `--file <path>`.
+- The script cannot log in if the Testcenter has brute force protection turned on for admins.
 
 ## Web UI with login
 Without `headless=true` Locust serves a web UI on port 8089 that anyone who can reach the port can use to start load tests.
