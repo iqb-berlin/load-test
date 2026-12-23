@@ -15,6 +15,7 @@ Every simulated user logs in with its own account. Create the accounts once per 
 
 ## Settings
 - `host` is the address of the Testcenter. Specify with 'http://' or 'https://', even for localhost.
+  Locust does not check the certificate of the server, so a self-signed one works too.
 - `username` is the login name without its number. Each simulated user appends its own number, starting from 1:
   `loadtest` stands for `loadtest1`, `loadtest2`, etc. See [Test taker accounts](#test-taker-accounts).
 - `password` is the password of all accounts. The generated accounts have none.
@@ -23,7 +24,6 @@ Every simulated user logs in with its own account. Create the accounts once per 
 - `timeout` is the time in seconds after which a request counts as failed.
 - `retries` is how often a failed request is repeated while the test runs, like the Testcenter frontend does (4 times, waiting 50 ms, 500 ms, 1 s and 2 s; further retries wait 2 s). `0` turns retries off.
   As in the frontend, the app, login and test start are not repeated. Repeated attempts appear as `<name> (retry)` in the statistics.
-- `navigation-tls-ca` is a CA file that `WorkUser` verifies the server certificate with.
 - Locust's own settings, e.g. `locustfile`, `users`, `spawn-rate` and `run-time`, are described in the [Locust documentation](https://docs.locust.io/en/stable/configuration.html).
 
 # User Classes
@@ -58,6 +58,8 @@ Every simulated user logs in with its own account. Create the accounts once per 
 The report of Locust shows which answers the Testcenter confirmed, but not whether it really has them. To check that after a run of `WorkUser`:
 - Run `python3 scripts/check_answers.py <admin name>` in the directory Locust was started in. The admin needs read access to the workspace.
   The script asks for the password, or takes it from the environment variable `TESTCENTER_ADMIN_PASSWORD`.
+- If the server has a self-signed certificate, add `--insecure`. The script then does not check whether it is really talking to your server,
+  so only use it in a trusted network.
 - It compares `confirmed-answers.jsonl` with the response report of the Testcenter and lists answers that are missing or outdated.
   Locust writes this file at the end of a run. The next run deletes it.
 - The Testcenter keeps only the last answer per test and unit, so only these are checked.

@@ -4,9 +4,13 @@ named on the command line, e.g. `locust StartUser`.
 """
 import json
 
+import urllib3
 from locust import FastHttpUser, HttpUser, task, between, constant
 
 import testcenter
+
+# WorkUser does not check certificates, so there is no need to warn about it
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 class VersionUser(FastHttpUser):
@@ -52,7 +56,8 @@ class WorkUser(HttpUser):
         self.unit_index = -1
 
     def on_start(self):
-        self.client.verify = self.options.navigation_tls_ca or True
+        # Test servers often have a self-signed certificate. FastHttpUser does not check certificates either.
+        self.client.verify = False
         self.username = testcenter.get_next_username(self.environment)
         self.headers, self.test_number, self.units = testcenter.start_test(self)
         self.next_unit()

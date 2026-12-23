@@ -15,7 +15,6 @@ def add_options(parser):
     parser.add_argument('--booklet-name', default='', help='Id of the booklet to start')
     parser.add_argument('--retries', type=int, default=4, help='How often a failed request is repeated')
     parser.add_argument('--timeout', type=float, default=60, help='Seconds after which a request counts as failed')
-    parser.add_argument('--navigation-tls-ca', default='', help='CA file to verify the server certificate with')
 
 
 @events.init.add_listener

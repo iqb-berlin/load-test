@@ -8,6 +8,7 @@ import argparse
 import getpass
 import json
 import os
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -29,6 +30,13 @@ def request(url: str, token: str = '', data: dict | None = None):
     with urllib.request.urlopen(http_request, timeout=TIMEOUT) as response:
         # The report is empty if a group has no answers
         return json.loads(response.read() or '[]')
+
+
+def disable_certificate_check():
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPSHandler(context=context)))
 
 
 def get_saved_answers(host: str, token: str, workspace_id: int, group_labels: set[str]) -> dict[str, int]:
@@ -57,7 +65,11 @@ def main():
     parser.add_argument('admin', help='Name of an admin with read access to the workspace. The password is asked for, '
                                       f'or taken from the environment variable {PASSWORD_VARIABLE}')
     parser.add_argument('--file', type=Path, default=Path(ANSWERS_FILE), help=f'Default: {ANSWERS_FILE}')
+    parser.add_argument('--insecure', action='store_true',
+                        help='Do not check the certificate of the server, e.g. if it is self-signed')
     args = parser.parse_args()
+    if args.insecure:
+        disable_certificate_check()
 
     if not args.file.exists():
         sys.exit(f'{args.file} not found. Run WorkUser first.')
